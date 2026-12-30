@@ -19,8 +19,17 @@ The launcher and runtime libraries come in one executable. The executable does n
 | Key | Action |
 | --- | --- |
 | `Ctrl+G` | Switch renderers during play |
+| `Ctrl+M` | Free the mouse pointer during play. Left click inside the game to resume without firing |
 | `Tab` | Open the equipment wheel with Modern inventory enabled |
 | `F10` | Save a numbered PNG beside the executable |
+
+Menus leave the pointer free. On widescreen displays, the main menu buttons and their clickable areas move together. The game draws a sharper cursor and switches to raw mouse input for camera movement during play.
+
+### Loading and video memory
+
+You can use the main menu while the game prepares installed weapon and scenery models, the selected upscaler and lighting resources. If you start a mission immediately, its loading screen may take longer while those jobs finish.
+
+The game decodes several textures at once and uploads them in batches. The first load builds a cache of compressed textures on supported hardware. When video memory runs low, the game uses smaller versions of replacement materials or keeps the original textures.
 
 ## Linux and Steam Deck with Proton
 
