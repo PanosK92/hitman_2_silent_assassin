@@ -310,8 +310,9 @@ std::map<Gpu_sampler_state, SDL_GPUSampler*, Bytes_less> samplers;
 std::vector<Command> commands;
 struct Caster
 {
-    const Command* command;
-    uint32_t tiles;
+    const Gpu_mesh_buffers* buffers;
+    const float* view;
+    uint32_t first_vertex, first_index, index_count, tiles;
     SDL_GPUTextureSamplerBinding source;
     float cut;
 };
@@ -350,13 +351,30 @@ struct Strip_cache
     std::vector<uint8_t> raw_vertices, raw_indices;
     std::vector<Gpu_vertex> vertices;
     std::vector<uint32_t> indices;
+    // Only a transform and a slot into the immutable buffers survive portal culling.
+    // Never keep a draw, its textures or any frame allocation alive.
+    struct Blocker
+    {
+        uint16_t slot;
+        bool seen, stationary, moved;
+        float world[4][3], view[16];
+    };
+    std::vector<Blocker> blockers;
+    std::array<uint16_t, 16384> active;
     uint32_t vertex_count = 0, index_count = 0, source_bytes = 0;
     uint32_t uploaded_vertices = 0, uploaded_indices = 0;
     Gpu_mesh_buffers buffers;
 
+    void clear_blockers()
+    {
+        blockers.clear();
+        active.fill(0);
+    }
+
     void clear()
     {
         slots.fill({});
+        clear_blockers();
         vertex_count = index_count = source_bytes = 0;
         uploaded_vertices = uploaded_indices = 0;
     }
@@ -1264,11 +1282,8 @@ SDL_GPUGraphicsPipeline* shadow_pipeline(bool masked)
 // Project the current (already skinned) model bounds onto each light-space axis.
 // Test only the sides of the tile, never camera depth or the viewer's frustum.
 // Compute-generated vertices can extend beyond the original mesh.
-bool outside_shadow_tile(const Command& command, const float* map)
+bool outside_shadow_tile(const float* view, const float* minimum, const float* maximum, const float* map)
 {
-    const float* view = command.draw.vertex.world_view;
-    if (!command.bounded || command.generated || view[3] || view[7] || view[11] || view[15] != 1)
-        return false;
     for (int axis = 0; axis < 2; ++axis)
     {
         const float* m = map + axis;
@@ -1278,7 +1293,7 @@ bool outside_shadow_tile(const Command& command, const float* map)
         {
             const float* row = view + 4 * i;
             const float scale = row[0] * m[0] + row[1] * m[4] + row[2] * m[8];
-            const float a = scale * command.low[i], b = scale * command.high[i];
+            const float a = scale * minimum[i], b = scale * maximum[i];
             low += std::min(a, b);
             high += std::max(a, b);
         }
@@ -1292,10 +1307,13 @@ bool outside_shadow_tile(const Command& command, const float* map)
 
 // Bind one pair of buffers per contiguous set of draws from the same pack.
 // Ordinary D3D8 draws and generated terrain still use the frame's buffers.
-void bind_geometry(SDL_GPURenderPass* pass, const Gpu_mesh_buffers*& bound, const Command& command)
+const Gpu_mesh_buffers* buffers_of(const Command& command)
 {
-    const auto* buffers = command.mesh ? command.mesh->buffers :
-                          command.cached && !command.generated ? &strips.buffers : nullptr;
+    return command.mesh ? command.mesh->buffers : command.cached && !command.generated ? &strips.buffers : nullptr;
+}
+
+void bind_geometry(SDL_GPURenderPass* pass, const Gpu_mesh_buffers*& bound, const Gpu_mesh_buffers* buffers)
+{
     if (buffers == bound)
         return;
     const SDL_GPUBufferBinding vertices = {buffers ? buffers->vertices : vertex_buffer, 0};
@@ -1324,6 +1342,83 @@ void prepare_shadows()
             failed("creating the shadow maps");
         shadow_pipeline(false);
         shadow_pipeline(true);
+    }
+}
+
+// A portal can hide an arch or ceiling from the camera while its shadow is still in view.
+// Remember large opaque world strips only. Any motion or reuse at a different transform
+// permanently disqualifies this slot until the scene is unloaded.
+void remember_blocker(const Command& command, const Camera_view& camera)
+{
+    const auto slot = strips.slot[command.first_vertex];
+    auto& id = strips.active[slot];
+    if (id && strips.blockers[id - 1].moved)
+        return;
+    const auto& draw = command.draw;
+    const auto* view = draw.vertex.world_view;
+    if (command.compact || !command.bounded || command.generated || draw.vertex.lighting.use[0] ||
+        draw.fragment.test[0] || view[3] || view[7] || view[11] || view[15] != 1)
+    {
+        if (id)
+            strips.blockers[id - 1].moved = true;
+        return;
+    }
+    const bool first = !id;
+    if (first)
+    {
+        if (strips.blockers.size() >= 1024)
+            return;
+        strips.blockers.emplace_back().slot = slot;
+        id = (uint16_t)strips.blockers.size();
+    }
+    auto& block = strips.blockers[id - 1];
+    for (int row = 0; row < 4; ++row)
+    {
+        for (int axis = 0; axis < 3; ++axis)
+        {
+            float value = row == 3 ? camera.position[axis] : 0;
+            for (int k = 0; k < 3; ++k)
+                value += view[row * 4 + k] * camera.axes[k][axis];
+            // Allow float roundoff in the world translation (centimetres) and basis.
+            if (!first && std::abs(value - block.world[row][axis]) > (row == 3 ? 0.1f : 0.0001f))
+            {
+                block.moved = true;
+                return;
+            }
+            if (first)
+                block.world[row][axis] = value;
+        }
+    }
+    if (!first && !block.seen)
+        block.stationary = true;
+    block.seen = true;
+}
+
+void add_hidden_blockers(const Deferred& deferred)
+{
+    const auto& camera = deferred.camera;
+    for (auto& block : strips.blockers)
+    {
+        if (block.seen || block.moved || !block.stationary)
+            continue;
+        const auto& entry = strips.slots[block.slot];
+        for (int row = 0; row < 4; ++row)
+        {
+            for (int axis = 0; axis < 3; ++axis)
+            {
+                float value = 0;
+                for (int k = 0; k < 3; ++k)
+                    value += (block.world[row][k] - (row == 3 ? camera.position[k] : 0)) * camera.axes[axis][k];
+                block.view[row * 4 + axis] = value;
+            }
+        }
+        block.view[15] = 1;
+        uint32_t tiles = 0;
+        for (uint32_t map = 0; map < shadow_cascades; ++map)
+            if (!outside_shadow_tile(block.view, entry.low, entry.high, deferred.shadow.maps[map]))
+                tiles |= 1u << map;
+        if (tiles)
+            casters.push_back({&strips.buffers, block.view, entry.vertex, entry.index, entry.indices, tiles, {}, 0});
     }
 }
 
@@ -1372,6 +1467,8 @@ void run_shadows(SDL_GPUCommandBuffer*& buffer, const Deferred& deferred)
     // projection. Classify each draw once and share the bounds test.
     casters.clear();
     bool lit = false;
+    for (auto& block : strips.blockers)
+        block.seen = false;
     for (const Command& command : commands)
     {
         const Gpu_draw& draw = command.draw;
@@ -1384,23 +1481,28 @@ void run_shadows(SDL_GPUCommandBuffer*& buffer, const Deferred& deferred)
         const bool leaves = lit && draw.fragment.scene[2] == surface_over && draw.pipeline.depth_write && !draw.grass;
         if (command.clear || command.light || command.resolve || !command.index_count || (!solid && !leaves))
             continue;
+        if (solid && command.cached && deferred.camera.known)
+            remember_blocker(command, deferred.camera);
+        const float* view = draw.vertex.world_view;
+        const bool test = command.bounded && !command.generated && !view[3] && !view[7] && !view[11] && view[15] == 1;
         uint32_t tiles = 0;
         for (uint32_t map = 0; map < shadow_cascades; ++map)
-            if (!outside_shadow_tile(command, deferred.shadow.maps[map]))
+            if (!test || !outside_shadow_tile(view, command.low, command.high, deferred.shadow.maps[map]))
                 tiles |= 1u << map;
         if (!tiles)
             continue;
         if (solid && !command.generated && (draw.vertex.lighting.use[0] || command.compact))
             tiles |= tiles << shadow_cascades;
         Caster& caster = casters.emplace_back();
-        caster.command = &command;
-        caster.tiles = tiles;
+        caster = {buffers_of(command), view, command.first_vertex, command.first_index, command.index_count, tiles, {}, 0};
         if (draw.textures[0] && (leaves || draw.fragment.test[0]))
         {
             caster.source = {draw.textures[0]->handle, sampler_of(draw.samplers[0])};
             caster.cut = std::max(draw.fragment.test[1], leaves ? 128u : 1u) / 255.0f;
         }
     }
+    if (deferred.camera.known)
+        add_hidden_blockers(deferred);
     for (uint32_t tile = 0; tile < shadow_cascades * 2; ++tile)
     {
         const bool local = tile >= shadow_cascades;
@@ -1410,8 +1512,6 @@ void run_shadows(SDL_GPUCommandBuffer*& buffer, const Deferred& deferred)
         {
             if (!(caster.tiles & (1u << tile)))
                 continue;
-            const Command& command = *caster.command;
-            const Gpu_draw& draw = command.draw;
             const bool masked = caster.source.texture != nullptr;
             const bool bind_mask = masked && (!previous_mask ||
                 previous_mask->source.texture != caster.source.texture ||
@@ -1423,7 +1523,7 @@ void run_shadows(SDL_GPUCommandBuffer*& buffer, const Deferred& deferred)
                 hand_over(buffer);
                 start(map, local);
             }
-            bind_geometry(pass, geometry, command);
+            bind_geometry(pass, geometry, caster.buffers);
             SDL_GPUGraphicsPipeline* pipeline = shadow_pipeline(masked);
             if (bound != pipeline)
             {
@@ -1442,15 +1542,15 @@ void run_shadows(SDL_GPUCommandBuffer*& buffer, const Deferred& deferred)
                 SDL_PushGPUFragmentUniformData(buffer, 0, cut, sizeof(cut));
             }
             previous_mask = masked ? &caster : nullptr;
-            if (!previous_view || std::memcmp(previous_view, draw.vertex.world_view, 16 * sizeof(float)))
+            if (!previous_view || std::memcmp(previous_view, caster.view, 16 * sizeof(float)))
             {
                 float matrices[32];
-                std::copy_n(draw.vertex.world_view, 16, matrices);
+                std::copy_n(caster.view, 16, matrices);
                 std::copy_n(deferred.shadow.maps[map], 16, matrices + 16);
                 SDL_PushGPUVertexUniformData(buffer, 0, matrices, sizeof(matrices));
-                previous_view = draw.vertex.world_view;
+                previous_view = caster.view;
             }
-            SDL_DrawGPUIndexedPrimitives(pass, command.index_count, 1, command.first_index, (Sint32)command.first_vertex, 0);
+            SDL_DrawGPUIndexedPrimitives(pass, caster.index_count, 1, caster.first_index, (Sint32)caster.first_vertex, 0);
         }
     }
     SDL_EndGPURenderPass(pass);
@@ -1709,7 +1809,7 @@ void run_commands(SDL_GPUCommandBuffer*& buffer)
             bound = pipeline;
             previous = nullptr;
         }
-        bind_geometry(pass, geometry, command);
+        bind_geometry(pass, geometry, buffers_of(command));
         // Mixed batches share the upload ring. A packed draw starts at
         // its own byte offset, even if the previous draw had a different
         // stride. Use base instance zero on every backend.
@@ -2839,6 +2939,7 @@ void gpu_start()
         device = SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV, debug, "vulkan");
     if (!device || !SDL_ClaimWindowForGPUDevice(device, host_window()))
         throw std::runtime_error("The graphics API \"" + backend + "\" could not be started: " + SDL_GetError());
+    strips.clear_blockers();
     choose_present_mode();
     picture_event = SDL_RegisterEvents(1);
     whole_blocks = SDL_strcmp(SDL_GetGPUDeviceDriver(device), "direct3d12") == 0;
@@ -4315,6 +4416,7 @@ void gpu_present(Gpu_texture* target)
         game->options.upscaler = "off";
     if (apply_options() || retry_native)
     {
+        strips.clear_blockers();
         // The game keeps its picture. Retain the upscaler across a renderer
         // change but discard its temporal history with the old render targets.
         auto& previous = deferred ? deferred->upscaler : target->standby;
