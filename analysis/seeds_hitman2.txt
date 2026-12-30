@@ -1,3 +1,5 @@
 # Code addresses the translator does not reach by itself, one per line.
 004913a0
 004a4f00
+# HM2ScopeCamera, first case of the scope mode switch at 004effb5 (SetBreathTime).
+004effbc
