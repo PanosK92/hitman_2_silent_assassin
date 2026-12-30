@@ -22,6 +22,16 @@ The launcher and runtime libraries come in one executable. The executable does n
 | `Tab` | Open the equipment wheel with Modern inventory enabled |
 | `F10` | Save a numbered PNG beside the executable |
 
+## Linux and Steam Deck with Proton
+
+**Experimental.** Use the same [Windows executable](https://github.com/PanosK92/hitman_2_silent_assassin/releases/latest/download/hitman_2_silent_assassin_windows.exe) through Proton. The launcher can find the game in Steam’s main library and additional library folders. Launcher checks and library detection passed on Ubuntu under Wine. Full gameplay on Steam Deck is unverified.
+
+1. Install the English Steam edition of Hitman 2: Silent Assassin using Proton. Stay signed in to the account that owns it.
+2. In desktop mode, save the recompilation in its own writable folder. Add the executable to Steam as a non-Steam game. In **Properties → Compatibility**, force a recent Proton version and launch it through Steam.
+3. Check the detected path. If necessary, browse through the `Z:` drive to `steamapps/common/Hitman 2 Silent Assassin/hitman2.exe` in your Steam library. If the default graphics API fails, choose **Display → Graphics API → Vulkan**.
+
+The first launch needs Steam's 32-bit `Steam.dll` in the Proton prefix to verify ownership. If it cannot verify your account, setup stops. Check the original installation and try starting the original game through Steam first.
+
 ## What runs under the hood?
 
 The original Windows game ran on 32-bit x86 processors. I translated its instructions into C++ ahead of time and compiled them into a 64-bit executable. The original code still drives mission scripts, guard patrols and campaign progression.
@@ -38,9 +48,11 @@ Press Ctrl+G to switch renderers during play. The enhanced view also uses option
 
 Both shots were taken in 4K with a 90° field of view and the camera 3 metres behind 47. [Drag the divider on the project page](https://panoskarabelas.com/ports/hitman-2-silent-assassin/#comparison-01) or open either screenshot at full size.
 
-- **Advanced renderer.** Deferred shading, per-pixel motion vectors and compressed texture caching. Compatible material maps add physically based shading and parallax.
+- **Advanced renderer.** The master switch enables deferred shading, per-pixel motion vectors and compressed texture caching. It also breaks up repeating texture patterns. Compatible material maps add physically based shading and parallax.
+- **Terrain.** Grass adds individual blades to grassy surfaces. Tessellation smooths the outline of selected cliffs in Sicily.
 - **Light and shadow.** Real-time shadows follow moving objects. Enable volumetric lighting to see shafts of sunlight between the cypress trees. Aether GI adds bounced light on Direct3D 12 GPUs with DXR 1.1.
-- **Upscaling.** Choose DLSS, FSR or XeSS on supported Direct3D 12 hardware. The renderer falls back to native resolution if your selection is unavailable.
+- **Upscaling.** Choose DLSS, FSR or XeSS on supported Direct3D 12 hardware. Modes range from native antialiasing to Ultra Performance. Unsupported selections fall back to native resolution.
+- **Motion blur.** Moving objects and camera pans blur independently. The HUD and menus stay sharp.
 - **Display and text.** Choose the original 4:3 view or switch to 16:10, 16:9 or 21:9. HD fonts redraw menu text, subtitles and the HUD at high resolution. F10 saves a numbered PNG beside the executable, converting HDR to sRGB.
 
 ## Weapon remasters
@@ -53,7 +65,7 @@ Look at the revolver’s cylinder and grip, then the wood on the AK. I captured 
 | [![AK assault rifle in the classic inventory with the original model](docs/media/weapon-ak-original.png)](docs/media/weapon-ak-original.png) | [![AK assault rifle in the classic inventory with the remastered model](docs/media/weapon-ak-remastered.png)](docs/media/weapon-ak-remastered.png) |
 | [![Deagle .50 in the classic inventory with the original model](docs/media/weapon-deagle-original.png)](docs/media/weapon-deagle-original.png) | [![Deagle .50 in the classic inventory with the remastered model](docs/media/weapon-deagle-remastered.png)](docs/media/weapon-deagle-remastered.png) |
 
-The executable does not include the remastered weapons, replacement textures or other optional assets shown here.
+Enable **Mods → Remastered weapons** to use installed models. The pre-mission loadout screen now preserves the wood and metal detail on these models in both SDR and HDR. Weapons without a replacement keep their original models.
 
 ## Controls & mods
 
@@ -62,9 +74,14 @@ With modern controls enabled, the mouse orbits the camera while WASD moves 47 re
 [![The equipment wheel in Anathema with the 9mm Pistol SD selected](docs/media/weapon-wheel.png)](docs/media/weapon-wheel.png)
 
 - **Hold to aim.** Hold the right mouse button to raise a firearm and zoom in slightly. Left click fires. Disable this option to restore the right-click inventory.
+- **Modern sneaking.** Move 80% faster while sneaking or crouching. The transition into a lower stance is gradual, and pressing Run while sneaking keeps your footsteps quiet.
+- **Restrained guard response.** Walk past a guard unarmed and he may investigate before opening fire. Threats, lingering in a restricted area and existing alerts can still provoke an attack.
+- **Shoulder carry.** Use Drag Body to lift someone onto 47’s shoulder and move at walking speed. Choose Drop Body to put them down.
 - **Modern inventory.** Press Tab to slow time and open the equipment wheel. Point at an item or scroll to it, then click or press Enter to equip it. Press Esc to cancel.
+- **Modern animations.** Stand sideways on the slope at the start of Anathema. The uphill foot sits higher and 47 bends his knees to keep his balance. Inverse kinematics adjusts his legs and hips as he moves, leaving collision and movement speed unchanged. This option starts enabled under **Mods**. Restart the game after changing it.
 - **Focus interactions.** Look at a nearby item or character to see what you can do. Hold Action and scroll to choose between prompts, then release to confirm.
 - **Weapon sling.** Carry a second long gun on your back and switch between the two in your inventory. Finish with both to bring eligible weapons back to the shed.
+- **Hit effects.** With Blood enabled, Dismemberment allows direct hits from certain weapons to sever a hand or lower leg on compatible models. With the advanced renderer, you can also enable Persistent hit decals to keep marks on moving characters.
 
 ## Cut content
 
@@ -72,14 +89,25 @@ The English game files contain thirteen recordings for the confession at Gontran
 
 - **Restored confession.** Father Vittorio’s missing reply still had a subtitle. I transcribed the other four lines and extended the camera pan by about 33 seconds so the conversation can finish.
 - **Diana’s training tips.** Diana can now explain why the laptop flashes and beeps. Two more unused recordings guide you through picking up equipment and trying it out.
+- **Opening monologue.** An unused recording and subtitle place a line from 47 in the opening scene. I chose a moment for it at the end of his prayer because the original cue is missing.
+- **Rosary and poison syringe.** Both names survived in the inventory files. I reconstructed the rosary using the fibre wire slot and brought back the syringe using unused injection animations. Their original placement remains unknown. The new models require separate assets.
 - **Hidden Valley Gauntlet.** The game retains a shared title and numbered terrain sections across two maps. This reconstruction links Hidden Valley and At the Gates, carrying health, remaining saves and statistics into the second mission. You still load the second map, then see one results screen at the castle.
 - **Kirov Park Meeting.** Two soldiers now supply their missing uniforms. Three bodyguards give you the suits they actually wear, using disguises already present in the mission.
+
+## Bug fixes and cheats
+
+Both bullet fixes start enabled. Cheats start off and can be switched on individually during play.
+
+- **Bullet physics.** Realistic bullet speed makes projectiles travel faster according to the weapon. Reduce bullet knockback keeps bodies closer to where they fell without changing damage or explosions.
+- **Explore the map.** Press Ctrl+N to fly through walls. Use WASD to move, Space to rise, Ctrl to descend and Shift to speed up. Return to open ground before switching it off.
+- **Test a route.** Try silent footsteps, double speed or guards who ignore you. Scripted events can still happen. You can also grant weapons, prevent damage, keep unlimited ammunition or skip reloading.
+- **Finish mission.** With this cheat enabled, F8 completes a mission with your current statistics and saves campaign progress. It excludes training and the sanctuary hub.
 
 ## Frequently asked questions
 
 ### Which Hitman game do I need?
 
-The English Steam edition of Hitman 2: Silent Assassin, released in 2002. HITMAN 2 from 2018 is a different game.
+You need version 1.02 of the English Steam edition of Hitman 2: Silent Assassin, released in 2002. HITMAN 2 from 2018 is a different game.
 
 ### Can I play with the original settings?
 
@@ -95,7 +123,7 @@ Choose **Open crash folder**. Review the `.txt` report and `.dmp` memory dump wi
 
 ## Building from source
 
-For a Windows x64 build you need the English Steam release (v1.02), Visual Studio 2026 with Desktop development with C++, CMake, the Windows SDK and the Vulkan SDK. Use Python 3.13 with Capstone 5.0.7 and Unicorn 2.1.4. You also need the patched SDL 3.4.18 development package in `.local/SDL3-3.4.18`. That package is a separate build dependency. Players only need the release executable and their Steam installation.
+For a Windows x64 build you need the English Steam release (v1.02), Visual Studio 2026 with Desktop development with C++ and the x86 and x64 MSVC tools, CMake, the Windows SDK and the Vulkan SDK. Use Python 3.13 with Capstone 5.0.7 and Unicorn 2.1.4. You also need the patched SDL 3.4.18 development package in `.local/SDL3-3.4.18`. That package is a separate build dependency. Players only need the release executable and their Steam installation.
 
 With Steam running, open PowerShell in this checkout and run the following commands.
 
