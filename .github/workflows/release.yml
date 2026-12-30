@@ -119,6 +119,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.windows.outputs.version }}
+          TEXTURES_PACK_URL: ${{ vars.TEXTURES_PACK_URL }}
+          WEAPONS_PACK_URL: ${{ vars.WEAPONS_PACK_URL }}
+          PROPS_PACK_URL: ${{ vars.PROPS_PACK_URL }}
         run: |
           set -euo pipefail
           (cd dist && sha256sum -c SHA256SUMS.txt)
@@ -130,6 +133,36 @@ jobs:
             echo
             echo 'Existing installations can update directly in the launcher. No original game files are included.'
             echo
+            python3 - <<'PY'
+          import os
+          import re
+          import sys
+          from urllib.parse import parse_qsl, urlencode, urlsplit
+
+          # Only public pack links go into release notes. Any subset may be configured.
+          packs = []
+          for folder, label, option in (
+              ("textures", "Textures", "Graphics → Load custom textures"),
+              ("weapons", "Weapons", "Mods → Remastered weapons"),
+              ("props", "Props", "Mods → Remaster props"),
+          ):
+              key = folder.upper() + "_PACK_URL"
+              url = os.environ.get(key, "").strip()
+              if not url:
+                  continue
+              if not re.fullmatch(r"https://(?:www\.)?dropbox\.com/(?:scl/fi|s)/[^\s<>#]+", url):
+                  print(f"::warning::Skipping invalid public Dropbox link in {key}", file=sys.stderr)
+                  continue
+              parts = urlsplit(url)
+              query = [(k, v) for k, v in parse_qsl(parts.query) if k not in ("dl", "raw")]
+              direct = parts._replace(query=urlencode(query + [("dl", "1")])).geturl()
+              packs.append(f"- [{label}](<{direct}>) · `{folder}/` · **{option}**")
+
+          if packs:
+              print("### Optional downloads\n")
+              print("Close the game. Extract each pack so its folder sits directly beside `hitman_2_silent_assassin_windows.exe`. Enable the matching option in the launcher.\n")
+              print(*packs, sep="\n", end="\n\n")
+          PY
             echo "### Changes"
             git log "${previous:+$previous..}HEAD" --no-merges --pretty=format:'- %s (%h)' |
               grep -vF '[skip release]' || echo '- Maintenance update'
