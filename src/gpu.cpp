@@ -2136,7 +2136,7 @@ int surface_index(const Gpu_draw& draw, Surface_kind kind, std::vector<Gpu_surfa
     surface.use[1] = physical(draw, kind) ? 1 : 0;
     surface.use[2] = draw.vertex.lighting.use[0];
     surface.use[3] = kind == surface_grass ? 1 : kind == surface_finished ? 2 :
-                     draw.stock_cypress ? 3 : draw.thin_leaves ? 4 : 0;
+                     draw.stock_cypress ? 3 : draw.thin_leaves ? 4 : draw.hero_atlas && surface.use[1] ? 5 : 0;
     for (size_t i = surfaces.size(); i > 0; --i)
     {
         if (std::memcmp(&surfaces[i - 1], &surface, sizeof(surface)) == 0)

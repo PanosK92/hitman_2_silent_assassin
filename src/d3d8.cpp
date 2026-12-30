@@ -160,6 +160,7 @@ struct Texture : Com_object
     float tessellation = -1;
     bool grass = false;
     bool stock_cypress = false;
+    bool hero_atlas = false;
     Tile_mode tiling = Tile_mode::authored;
     bool painted_shadow = false;
     uint32_t usage = 0, pool = 0;
@@ -1733,6 +1734,7 @@ Gpu_draw prepare_draw(Cpu& c, uint32_t fvf, uint32_t primitive)
                 draw.tessellation = texture->tessellation;
                 draw.grass = texture->grass;
                 draw.stock_cypress = texture->stock_cypress;
+                draw.hero_atlas = texture->hero_atlas;
                 draw.tiling = texture->tiling;
             }
             fragment.result[stage][1] = 1;
@@ -2226,6 +2228,7 @@ void d3d8_name_texture(Cpu& c, uint32_t guest, const std::string& name)
     texture->tessellation = texture_tessellation(name);
     texture->tiling = tile_mode(name);
     texture->stock_cypress = name == "H2_C1M_Plant_11a" || name == "H2_C1M_Plant_14a" || name == "H2_C1M_LOD_05a";
+    texture->hero_atlas = name.starts_with("H2_Hero_");
     texture->grass = image.memory && texture_grass_candidate(name) && texture_is_grass(image.format, image.width, image.height, upload_data(c, image));
     if (game->options.save_textures && image.memory)
         texture_save(name, image.format, image.width, image.height, upload_data(c, image));

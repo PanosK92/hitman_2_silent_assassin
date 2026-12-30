@@ -56,6 +56,16 @@ float3 shafts(int2 pixel, float depth)
 float3 light_material(Material material, Surface surface, float3 painted, float3 position, float3 normal, float3 own, float open, float shadow, float3 bounce)
 {
     const float3 viewer = normalize(-position);
+    // The Hero atlas also holds the shirt, tie, shoes and metal trim.
+    // Broaden the scalp highlight only on warm, bright nonmetallic texels.
+    float skin = 0;
+    if (surface.use.w == 5)
+    {
+        skin = smoothstep(0.12, 0.30, material.albedo.g) *
+               smoothstep(0.04, 0.16, material.albedo.r - material.albedo.g) *
+               (1 - smoothstep(0.02, 0.1, material.metallic));
+        material.roughness = lerp(material.roughness, max(material.roughness, 0.65), skin);
+    }
     Shares shares = shares_of(material, normal, viewer);
     // The stock crown represents a dense clump of needles. Very little
     // of its broad dielectric reflection escapes the canopy.
@@ -65,14 +75,15 @@ float3 light_material(Material material, Surface surface, float3 painted, float3
         shares.straight *= 0.15;
         shares.scattered *= 0.68;
     }
-    // Matte black fabric on lit models absorbs most of the broad reflection. Keep
-    // grazing highlights and leave skin, polished leather and metal alone.
-    if (surface.use.z)
+    // Scale the entire direct GGX lobe and its indirect counterpart. Reducing
+    // F0 alone leaves the grazing term of Schlick's Fresnel at full strength.
+    if (surface.use.z || surface.use.w == 5)
     {
         float cloth = smoothstep(0.73, 0.81, material.roughness) * (1 - material.metallic) *
                       (1 - smoothstep(0.004, 0.022, max(material.albedo.r, max(material.albedo.g, material.albedo.b))));
-        shares.straight *= 1 - 0.97 * cloth;
-        shares.reflected *= 1 - 0.97 * cloth;
+        float reflection = 1 - 0.97 * cloth - 0.20 * skin;
+        shares.again *= reflection;
+        shares.reflected *= reflection;
     }
     const float3 to_sun = -shadow_light.xyz;
     if (path_traced)

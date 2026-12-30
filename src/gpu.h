@@ -118,7 +118,7 @@ struct Gpu_draw
     float tessellation = -1; // minimum height in centimetres, negative for unlisted materials
     bool grass = false;
     bool replacement_weapon = false;
-    bool stock_cypress = false, thin_leaves = false;
+    bool stock_cypress = false, thin_leaves = false, hero_atlas = false;
     Tile_mode tiling = Tile_mode::authored;
     Gpu_pipeline_state pipeline;
     Gpu_texture* textures[4] = {};
