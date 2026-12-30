@@ -16,6 +16,16 @@ You need Windows x64, Direct3D 12 or Vulkan and your own copy of the [English St
 
 The launcher and runtime libraries come in one executable. The executable does not include the remastered weapons, replacement textures or other optional assets shown here. The launcher checks GitHub for updates. If you accept one, it verifies the SHA-256 checksum, installs the update and restarts.
 
+### Optional downloads
+
+Close the game and extract each ZIP beside `hitman_2_silent_assassin_windows.exe`. Each folder below should sit directly beside the executable. Enable the matching option in the launcher.
+
+* [Textures (21 GB)](<https://www.dropbox.com/scl/fi/nb1chbyi345pq4864qn0l/hitman_2_textures.zip?rlkey=q4i7uneswxl8rf1sywjec5wft&dl=1>) · `textures/` · **Graphics → Load custom textures**
+* [Weapons (826 MB)](<https://www.dropbox.com/scl/fi/85p3tektu8uuvj50o41ro/hitman_2_weapons.zip?rlkey=jmn4vvce4vr7u80gmtlhmm5wr&dl=1>) · `weapons/` · **Mods → Remastered weapons**
+* [Props (53 MB)](<https://www.dropbox.com/scl/fi/ochlubulnyi60psgjeb21/hitman_2_props.zip?rlkey=h8u9dx9y8kmn4duuwoe9pjp30&dl=1>) · `props/` · **Mods → Remaster props**
+
+### Shortcuts
+
 | Key | Action |
 | --- | --- |
 | `Ctrl+G` | Switch renderers during play |
