@@ -109,11 +109,15 @@ target_sources(hitman_2_silent_assassin PRIVATE src/release.cpp src/crash.cpp)
 target_compile_definitions(hitman_2_silent_assassin PRIVATE HM2_VERSION="${HM2_VERSION}")
 target_link_libraries(hitman_2_silent_assassin PRIVATE winhttp bcrypt dbghelp dxgi comctl32 shell32 ole32)
 target_compile_options(hitman_2_silent_assassin PRIVATE $<$<AND:$<CONFIG:Release>,$<COMPILE_LANGUAGE:CXX>>:/Zi>)
-target_link_options(hitman_2_silent_assassin PRIVATE "$<$<CONFIG:Release>:/DEBUG:FULL;/OPT:REF;/OPT:ICF;/PDBALTPATH:%_PDB%>")
+target_link_options(hitman_2_silent_assassin PRIVATE "$<$<CONFIG:Release>:/DEBUG:FULL;/OPT:REF;/OPT:ICF>")
 option(HM2_PUBLIC_SYMBOLS "Create a stripped symbol artifact for crash triage" OFF)
+# Spell out the CodeView name. MSBuild escapes percent signs in linker options.
 if(HM2_PUBLIC_SYMBOLS)
     target_link_options(hitman_2_silent_assassin PRIVATE
+        "/PDBALTPATH:hitman_2_silent_assassin.public.pdb"
         "/PDBSTRIPPED:${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/hitman_2_silent_assassin.public.pdb")
+else()
+    target_link_options(hitman_2_silent_assassin PRIVATE "/PDBALTPATH:hitman_2_silent_assassin.pdb")
 endif()
 target_sources(hitman_2_silent_assassin PRIVATE src/aether.cpp)
 target_link_libraries(hitman_2_silent_assassin PRIVATE d3d12)

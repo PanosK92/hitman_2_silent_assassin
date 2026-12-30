@@ -1,6 +1,6 @@
 # Hitman 2: Silent Assassin · Native PC Recompilation
 
-![Illustration of a Sicilian chapel and cypress trees at sunset](resources/public/launcher.png)
+[![The view across the villa grounds at the start of Anathema in Sicily](docs/media/anathema-enhanced.png)](docs/media/anathema-enhanced.png)
 
 **Return to Sicily in the 2002 stealth classic.** Run the original PC missions on 64-bit Windows. Switch lighting in real time, move independently of the camera and hear five missing lines from the confession at Gontranno.
 
@@ -8,13 +8,13 @@
 
 ## Play on Windows
 
-**In development.** The first public build is pending. You need Windows x64, Direct3D 12 or Vulkan and your own copy of the [English Steam edition of Hitman 2: Silent Assassin](https://store.steampowered.com/app/6850/).
+You need Windows x64, Direct3D 12 or Vulkan and your own copy of the [English Steam edition of Hitman 2: Silent Assassin](https://store.steampowered.com/app/6850/).
 
 1. **Install the original game.** Install Hitman 2: Silent Assassin in English through Steam. Keep Steam running and sign in with the account that owns the game.
-2. **Open the recompilation.** Once a build is available, download `hitman_2_silent_assassin_windows.exe` from GitHub Releases. Run it from its own writable folder, separate from the Steam installation.
+2. **Open the recompilation.** [Download `hitman_2_silent_assassin_windows.exe`](https://github.com/PanosK92/hitman_2_silent_assassin/releases/latest/download/hitman_2_silent_assassin_windows.exe). Run it from its own writable folder, separate from the Steam installation.
 3. **Check the game path and press Play.** The launcher looks for the Steam installation. If the path is blank, select `hitman2.exe` in the original game folder. Choose your settings and press Play.
 
-The launcher and runtime libraries come in one executable. Optional replacement textures and models are separate. The launcher checks GitHub for updates. If you accept one, it verifies the SHA-256 checksum, installs the update and restarts.
+The launcher and runtime libraries come in one executable. The executable does not include the remastered weapons, replacement textures or other optional assets shown here. The launcher checks GitHub for updates. If you accept one, it verifies the SHA-256 checksum, installs the update and restarts.
 
 | Key | Action |
 | --- | --- |
@@ -28,6 +28,44 @@ The original Windows game ran on 32-bit x86 processors. I translated its instruc
 
 A new platform layer handles rendering, sound and input through SDL3. The launcher lets you choose which changes to use. You can keep the original lighting and use the new controls, or switch on the advanced renderer and keep the original controls.
 
+## Graphics
+
+Press Ctrl+G to switch renderers during play. The enhanced view also uses optional assets for the cypress trees and terrain. The launcher controls these separately through Remaster props and Load custom textures.
+
+| Graphics off | Graphics on |
+| --- | --- |
+| [![Anathema with graphics options off](docs/media/anathema-original.png)](docs/media/anathema-original.png) | [![Anathema with graphics options on](docs/media/anathema-enhanced.png)](docs/media/anathema-enhanced.png) |
+
+Both shots were taken in 4K with a 90° field of view and the camera 3 metres behind 47. [Drag the divider on the project page](https://panoskarabelas.com/ports/hitman-2-silent-assassin/#comparison-01) or open either screenshot at full size.
+
+- **Advanced renderer.** Deferred shading, per-pixel motion vectors and compressed texture caching. Compatible material maps add physically based shading and parallax.
+- **Light and shadow.** Real-time shadows follow moving objects. Enable volumetric lighting to see shafts of sunlight between the cypress trees. Aether GI adds bounced light on Direct3D 12 GPUs with DXR 1.1.
+- **Upscaling.** Choose DLSS, FSR or XeSS on supported Direct3D 12 hardware. The renderer falls back to native resolution if your selection is unavailable.
+- **Display and text.** Choose the original 4:3 view or switch to 16:10, 16:9 or 21:9. HD fonts redraw menu text, subtitles and the HUD at high resolution. F10 saves a numbered PNG beside the executable, converting HDR to sRGB.
+
+## Weapon remasters
+
+Look at the revolver’s cylinder and grip, then the wood on the AK. I captured each pair in Anathema using the classic inventory and the same lighting.
+
+| Original model | Remastered model · optional assets |
+| --- | --- |
+| [![Revolver in the classic inventory with the original model](docs/media/weapon-revolver-original.png)](docs/media/weapon-revolver-original.png) | [![Revolver in the classic inventory with the remastered model](docs/media/weapon-revolver-remastered.png)](docs/media/weapon-revolver-remastered.png) |
+| [![AK assault rifle in the classic inventory with the original model](docs/media/weapon-ak-original.png)](docs/media/weapon-ak-original.png) | [![AK assault rifle in the classic inventory with the remastered model](docs/media/weapon-ak-remastered.png)](docs/media/weapon-ak-remastered.png) |
+| [![Deagle .50 in the classic inventory with the original model](docs/media/weapon-deagle-original.png)](docs/media/weapon-deagle-original.png) | [![Deagle .50 in the classic inventory with the remastered model](docs/media/weapon-deagle-remastered.png)](docs/media/weapon-deagle-remastered.png) |
+
+The executable does not include the remastered weapons, replacement textures or other optional assets shown here.
+
+## Controls & mods
+
+With modern controls enabled, the mouse orbits the camera while WASD moves 47 relative to your view. Press S to run toward the camera, even with a weapon drawn.
+
+[![The equipment wheel in Anathema with the 9mm Pistol SD selected](docs/media/weapon-wheel.png)](docs/media/weapon-wheel.png)
+
+- **Hold to aim.** Hold the right mouse button to raise a firearm and zoom in slightly. Left click fires. Disable this option to restore the right-click inventory.
+- **Modern inventory.** Press Tab to slow time and open the equipment wheel. Point at an item or scroll to it, then click or press Enter to equip it. Press Esc to cancel.
+- **Focus interactions.** Look at a nearby item or character to see what you can do. Hold Action and scroll to choose between prompts, then release to confirm.
+- **Weapon sling.** Carry a second long gun on your back and switch between the two in your inventory. Finish with both to bring eligible weapons back to the shed.
+
 ## Cut content
 
 The English game files contain thirteen recordings for the confession at Gontranno. The scene plays only eight. The Cut Content section lets you hear the full exchange and explore other discoveries, one at a time.
@@ -36,24 +74,6 @@ The English game files contain thirteen recordings for the confession at Gontran
 - **Diana’s training tips.** Diana can now explain why the laptop flashes and beeps. Two more unused recordings guide you through picking up equipment and trying it out.
 - **Hidden Valley Gauntlet.** The game retains a shared title and numbered terrain sections across two maps. This reconstruction links Hidden Valley and At the Gates, carrying health, remaining saves and statistics into the second mission. You still load the second map, then see one results screen at the castle.
 - **Kirov Park Meeting.** Two soldiers now supply their missing uniforms. Three bodyguards give you the suits they actually wear, using disguises already present in the mission.
-
-## Graphics
-
-At the start of Anathema, look across the villa grounds and press Ctrl+G. You can compare both renderers from the same spot without restarting the mission.
-
-- **Advanced renderer.** Deferred shading, per-pixel motion vectors and compressed texture caching. Compatible material maps add physically based shading and parallax.
-- **Light and shadow.** Real-time shadows follow moving objects. Enable volumetric lighting to see shafts of sunlight between the cypress trees. Aether GI adds bounced light on Direct3D 12 GPUs with DXR 1.1.
-- **Upscaling.** Choose DLSS, FSR or XeSS on supported Direct3D 12 hardware. The renderer falls back to native resolution if your selection is unavailable.
-- **Display and text.** Choose the original 4:3 view or switch to 16:10, 16:9 or 21:9. HD fonts redraw menu text, subtitles and the HUD at high resolution. F10 saves a numbered PNG beside the executable, converting HDR to sRGB.
-
-## Controls & mods
-
-With modern controls enabled, the mouse orbits the camera while WASD moves 47 relative to your view. Press S to run toward the camera, even with a weapon drawn.
-
-- **Hold to aim.** Hold the right mouse button to raise a firearm and zoom in slightly. Left click fires. Disable this option to restore the right-click inventory.
-- **Modern inventory.** Press Tab to slow time and open the equipment wheel. Point at an item and click to equip it, or press Esc to cancel.
-- **Focus interactions.** Look at a nearby item or character to see what you can do. Hold Action and scroll to choose between prompts, then release to confirm.
-- **Weapon sling.** Carry a second long gun on your back and switch between the two in your inventory. Finish with both to bring eligible weapons back to the shed.
 
 ## Frequently asked questions
 
