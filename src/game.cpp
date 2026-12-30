@@ -2,6 +2,7 @@
 #include "release.h"
 #include "impacts.h"
 #include "camera.h"
+#include "animations.h"
 #include "gauntlet.h"
 #include "finish.h"
 #include "gear.h"
@@ -561,6 +562,8 @@ void game_thread_main()
         if (game->options.dismemberment)
             injury_install(c);
         sling_install(c); // All weapons also uses the holster hook, live.
+        if (game->options.modern_animations)
+            animations_install(c);
         if (game->options.persistent_hit_decals || game->options.dismemberment)
             impacts_install(c);
         if (game->options.realistic_bullet_speed)

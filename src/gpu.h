@@ -117,6 +117,7 @@ struct Gpu_draw
     Deferred* deferred = nullptr; // drawn into these surfaces instead of the target; set by gpu_draw
     float tessellation = -1; // minimum height in centimetres, negative for unlisted materials
     bool grass = false;
+    bool replacement_weapon = false;
     bool stock_cypress = false, thin_leaves = false;
     Tile_mode tiling = Tile_mode::authored;
     Gpu_pipeline_state pipeline;
@@ -181,6 +182,7 @@ struct Gpu_geometry
     std::span<Gpu_vertex> vertices;
     std::span<uint32_t> indices;
 };
+void gpu_bounds(const Gpu_geometry& geometry, bool cached, float* minimum, float* maximum);
 // Returns reusable frame storage. The caller must write every vertex and index.
 Gpu_geometry gpu_allocate(size_t vertices, size_t indices);
 // Only for zero-based strips with 36-byte vertices and 16-bit indices.

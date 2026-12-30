@@ -1,12 +1,15 @@
 #pragma once
 
+#include <filesystem>
 #include <string>
+#include <string_view>
 
 namespace hitman
 {
 void begin_updates();
 void end_updates();
 void verify_release();
+bool matches_sha256(const std::filesystem::path& path, std::string_view expected);
 
 bool verify_crash_report();
 void install_crash_report();

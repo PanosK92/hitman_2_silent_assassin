@@ -27,12 +27,23 @@ hm2_dependency(unicorn-license.txt
     "https://raw.githubusercontent.com/unicorn-engine/unicorn/2.1.4/COPYING"
     "6f04ae8364d0079a192b14635f4b1da294ce18724c034c39a6a41d1b09df6100")
 
+# The client exposes the game's subscription check only through 32-bit Steam.dll.
+# Run the helper from the temporary preparation folder on both Windows and Proton.
+set(steam_check_dir "${CMAKE_CURRENT_BINARY_DIR}/steam-check")
+set(steam_check "${steam_check_dir}/Release/steam_ownership.exe")
+add_custom_command(OUTPUT "${steam_check}"
+    COMMAND "${CMAKE_COMMAND}" -S "${CMAKE_CURRENT_SOURCE_DIR}/tools/steam" -B "${steam_check_dir}"
+            -G "${CMAKE_GENERATOR}" -A Win32
+    COMMAND "${CMAKE_COMMAND}" --build "${steam_check_dir}" --config Release --target steam_ownership
+    DEPENDS tools/steam/steam_ownership.cpp tools/steam/CMakeLists.txt
+    VERBATIM)
 set(prep_zip "${CMAKE_CURRENT_BINARY_DIR}/preparation.zip")
 set(prep_rc "${CMAKE_CURRENT_BINARY_DIR}/standalone.rc")
 add_custom_command(OUTPUT "${prep_zip}" "${prep_rc}"
     COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tools/bundle_prepare.py"
             "${hm2_preparation}" "${CMAKE_CURRENT_BINARY_DIR}" "$<TARGET_FILE:SDL3::SDL3-shared>" "${HM2_SDL}"
-    DEPENDS tools/bundle_prepare.py tools/prepare.py tools/steam_ownership.ps1
+            "${steam_check}"
+    DEPENDS tools/bundle_prepare.py tools/prepare.py "${steam_check}"
             "${hm2_preparation}/python.zip" "${hm2_preparation}/unicorn.whl"
             "${hm2_preparation}/unicorn-2.1.4.tar.gz" "${hm2_preparation}/unicorn-license.txt"
             "${HM2_SDL}/LICENSE.txt" "$<TARGET_FILE:SDL3::SDL3-shared>"

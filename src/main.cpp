@@ -74,6 +74,7 @@ int play(int argc, char** argv)
     game->options.modern_controls = settings["modern_controls"] == "true";
     game->options.modern_inventory = settings["modern_inventory"] == "true";
     game->options.modern_sneaking = settings["modern_sneaking"] == "true";
+    game->options.modern_animations = settings["modern_animations"] == "true";
     game->options.restrained_guard_response = settings["restrained_guard_response"] == "true";
     game->options.hold_to_aim = settings["hold_to_aim"] == "true";
     game->options.shoulder_carry = settings["shoulder_carry"] == "true";

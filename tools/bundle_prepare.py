@@ -4,7 +4,7 @@ import sys
 from zipfile import ZIP_DEFLATED, ZipFile
 
 
-def main(inputs, build, sdl, sdk):
+def main(inputs, build, sdl, sdk, steam_check):
     tools = Path(__file__).resolve().parent
     payload = build / "preparation.zip"
     with ZipFile(payload, "w", ZIP_DEFLATED) as target:
@@ -16,8 +16,8 @@ def main(inputs, build, sdl, sdk):
             for name in unicorn.namelist():
                 if name.startswith("unicorn/") and name.endswith((".py", ".dll")):
                     target.writestr(name, unicorn.read(name))
-        for name in ("prepare.py", "steam_ownership.ps1"):
-            target.write(tools / name, f"tools/{name}")
+        target.write(tools / "prepare.py", "tools/prepare.py")
+        target.write(steam_check, "tools/steam_ownership.exe")
 
     # Keep the component's unmodified license and matching source accessible
     # separately from the transient Python installation.

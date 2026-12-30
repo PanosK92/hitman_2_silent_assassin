@@ -52,14 +52,22 @@ def steam_folder():
 def steam_ownership(app):
     """What the real Steam client answers: (SteamStartup, SteamIsAppSubscribed, subscribed)."""
     steam = steam_folder()
-    if not steam or not (steam / "Steam.dll").exists():
+    # Proton places Steam's legacy compatibility DLL in its Windows prefix.
+    if not steam or not (steam / "Steam.dll").is_file():
+        steam = Path(r"C:\Program Files (x86)\Steam")
+    if not (steam / "Steam.dll").is_file():
         raise SystemExit("Steam is not installed, so ownership of the game cannot be checked")
-    shell = Path(os.environ["SystemRoot"]) / "SysWOW64/WindowsPowerShell/v1.0/powershell.exe"
-    command = [str(shell), "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(SOURCE / "tools/steam_ownership.ps1"),
-               "-steam", str(steam), "-app", str(app)]
+    helper = SOURCE / "tools/steam_ownership.exe"
+    if helper.is_file():
+        command = [str(helper), str(steam.resolve() / "Steam.dll")]
+    else:
+        # Source builds run preparation before CMake builds the packaged helper.
+        shell = Path(os.environ["SystemRoot"]) / "SysWOW64/WindowsPowerShell/v1.0/powershell.exe"
+        command = [str(shell), "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(SOURCE / "tools/steam_ownership.ps1"),
+                   "-steam", str(steam), "-app", str(app)]
     result = subprocess.run(command, capture_output=True, text=True, timeout=60)
     answer = re.search(r"^(-?\d+) (-?\d+) (-?\d+)\s*$", result.stdout, re.M)
-    if not answer:
+    if result.returncode or not answer or not all(int(value) > 0 for value in answer.groups()):
         raise SystemExit(f"Steam could not be asked about the game: {(result.stderr or result.stdout).strip()}")
     return tuple(int(v) for v in answer.groups())
 

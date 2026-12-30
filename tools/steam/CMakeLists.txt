@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.24)
+project(steam_ownership LANGUAGES CXX)
+if(NOT CMAKE_SIZEOF_VOID_P EQUAL 4)
+    message(FATAL_ERROR "The game's Steam.dll needs a Win32 build")
+endif()
+add_executable(steam_ownership steam_ownership.cpp)
+set_property(TARGET steam_ownership PROPERTY MSVC_RUNTIME_LIBRARY MultiThreaded)

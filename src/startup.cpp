@@ -1,7 +1,7 @@
 #include "startup.h"
 #include "release/cache.h"
 #include <windows.h>
-#include <bcrypt.h>
+#include "release.h"
 #include <miniz.h>
 #include <array>
 #include <fstream>
@@ -65,17 +65,7 @@ bool matches(const fs::path& path, std::string_view expected)
 {
     if (!fs::is_regular_file(path) || fs::file_size(path) > 4 * 1024 * 1024)
         return false;
-    std::vector<UCHAR> bytes(static_cast<size_t>(fs::file_size(path)));
-    std::array<UCHAR, 32> digest{};
-    if (!std::ifstream(path, std::ios::binary).read(reinterpret_cast<char*>(bytes.data()), bytes.size()) ||
-        BCryptHash(BCRYPT_SHA256_ALG_HANDLE, nullptr, 0, bytes.data(), static_cast<ULONG>(bytes.size()),
-                   digest.data(), static_cast<ULONG>(digest.size())) < 0)
-        return false;
-    constexpr char hex[] = "0123456789abcdef";
-    for (size_t i = 0; i < digest.size(); ++i)
-        if (expected[2*i] != hex[digest[i] >> 4] || expected[2*i+1] != hex[digest[i] & 15])
-            return false;
-    return true;
+    return hitman::matches_sha256(path, expected);
 }
 
 bool ready(const fs::path& directory)

@@ -5,6 +5,12 @@
 
 namespace hitman
 {
+bool matches_sha256(const std::filesystem::path& path, std::string_view expected)
+{
+    std::string digest;
+    return compute_file_sha256_hex(path, digest) && digest == expected;
+}
+
 void begin_updates()
 {
     int count = 0;

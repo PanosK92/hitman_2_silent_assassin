@@ -53,6 +53,7 @@ const std::map<std::string, const wchar_t*> labels =
     {"modern_controls", L"Modern controls"},
     {"modern_inventory", L"Modern inventory"},
     {"modern_sneaking", L"Modern sneaking"},
+    {"modern_animations", L"Modern animations"},
     {"restrained_guard_response", L"Restrained guard response"},
     {"hold_to_aim", L"Hold to aim"},
     {"shoulder_carry", L"Shoulder carry"},

@@ -2,7 +2,7 @@
 #include <bit>
 #include <algorithm>
 #include <cmath>
-#include <DirectXMath.h>
+#include "pose_math.h"
 
 // Keep the game's Drag Body action, messages, ragdoll lifetime and release checks. Only change
 // how 47 moves and where the existing particle solver holds the other actor.
@@ -52,28 +52,7 @@ uint32_t drag(Cpu& c)
 
 using namespace DirectX;
 
-XMVECTOR vector_at(Cpu& c, uint32_t p)
-{
-    return XMVectorSet(std::bit_cast<float>(c.rd32(p)), std::bit_cast<float>(c.rd32(p + 4)),
-                       std::bit_cast<float>(c.rd32(p + 8)), 0);
-}
-
-void store_vector(Cpu& c, uint32_t p, XMVECTOR v)
-{
-    c.wr32(p, std::bit_cast<uint32_t>(XMVectorGetX(v)));
-    c.wr32(p + 4, std::bit_cast<uint32_t>(XMVectorGetY(v)));
-    c.wr32(p + 8, std::bit_cast<uint32_t>(XMVectorGetZ(v)));
-}
-
-XMVECTOR rotation(XMVECTOR from, XMVECTOR to)
-{
-    from = XMVector3Normalize(from);
-    to = XMVector3Normalize(to);
-    const float w = 1 + XMVectorGetX(XMVector3Dot(from, to));
-    if (w < 0.0001f)
-        return XMVector3Normalize(XMVector3Orthogonal(from));
-    return XMQuaternionNormalize(XMVectorSetW(XMVector3Cross(from, to), w));
-}
+using namespace pose_math;
 
 // Express the torso in its own rigid frame. The side and length axes come from
 // both shoulder and hip pairs so the free limbs cannot pull the frame sideways.

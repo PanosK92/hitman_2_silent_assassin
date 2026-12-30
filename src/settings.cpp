@@ -30,6 +30,15 @@ fs::path steam_folder()
     return fs::path(text);
 }
 
+// Steam gives Proton Unix paths even when the launcher is a Windows process.
+// Proton exposes the Linux filesystem as Z:, including secondary Steam libraries.
+fs::path steam_path(std::wstring path)
+{
+    if (!path.empty() && path.front() == L'/')
+        path.insert(0, L"Z:");
+    return fs::path(path).make_preferred();
+}
+
 bool fits(const Setting& setting, const std::string& value)
 {
     bool valid = std::find(setting.choices.begin(), setting.choices.end(), value) != setting.choices.end();
@@ -94,6 +103,7 @@ const std::vector<Setting>& settings_list()
         {"mods", "modern_controls", "true", "Orbit freely with the mouse and move relative to the camera with WASD, even with a weapon drawn. Face the crosshair while firing.", on_off},
         {"mods", "modern_inventory", "true", "Press Tab to open or close the radial equipment wheel. Time slows while you choose. Point or cycle to an item, then left-click or press Enter to equip. Press Esc to cancel.", on_off},
         {"mods", "modern_sneaking", "true", "Move 80% faster while sneaking or crouching. Ease between walking and the lower stance. Keep footsteps quiet even when run and sneak overlap.", on_off},
+        {"mods", "modern_animations", "true", "Adjust 47's hips and legs so his feet follow uneven ground while standing or moving. Other characters and scripted scenes keep their original poses.", on_off},
         {"mods", "restrained_guard_response", "true", "Guards can still grow suspicious and investigate a close, unarmed walk-by. They hold fire on first recognition. Threats, sustained trespassing, previous alerts and scripted encounters can still provoke an attack.", on_off},
         {"mods", "hold_to_aim", "true", "Hold the right mouse button to raise a drawn firearm and zoom in slightly in third person. Left click fires. Press Tab to open or close the inventory. Turn this off to restore right-click inventory.", on_off},
         {"mods", "shoulder_carry", "true", "Use Drag Body to lift a body onto your shoulder and move at walking speed. Use Drop Body to release it.", on_off},
@@ -170,14 +180,36 @@ fs::path settings_file()
 
 fs::path steam_find_game()
 {
-    const fs::path steam = steam_folder();
-    if (steam.empty())
-        return {};
-    std::vector<fs::path> libraries = {steam};
-    const std::string listing = read_text(steam / "steamapps" / "libraryfolders.vdf");
-    static const std::regex path_entry("\"path\"\\s+\"([^\"]+)\"");
-    for (std::sregex_iterator it(listing.begin(), listing.end(), path_entry), end; it != end; ++it)
-        libraries.push_back(fs::u8path(std::regex_replace((*it)[1].str(), std::regex("\\\\\\\\"), "\\")));
+    std::vector<fs::path> libraries;
+    auto add = [&](fs::path path)
+    {
+        if (path.filename() == L"steamapps")
+            path = path.parent_path();
+        if (path.is_absolute() && std::find(libraries.begin(), libraries.end(), path) == libraries.end())
+            libraries.push_back(path);
+    };
+    auto add_client = [&](const fs::path& steam)
+    {
+        if (steam.empty())
+            return;
+        add(steam);
+        const std::string listing = read_text(steam / "steamapps" / "libraryfolders.vdf");
+        static const std::regex path_entry("\"path\"\\s+\"([^\"]+)\"");
+        for (std::sregex_iterator it(listing.begin(), listing.end(), path_entry), end; it != end; ++it)
+        {
+            const auto path = fs::u8path(std::regex_replace((*it)[1].str(), std::regex("\\\\\\\\"), "\\"));
+            add(steam_path(path.native()));
+        }
+    };
+    if (const auto* client = _wgetenv(L"STEAM_COMPAT_CLIENT_INSTALL_PATH"))
+        add_client(steam_path(client));
+    if (const auto* paths = _wgetenv(L"STEAM_COMPAT_LIBRARY_PATHS"))
+    {
+        std::wistringstream list(paths);
+        for (std::wstring path; std::getline(list, path, L':');)
+            add(steam_path(path));
+    }
+    add_client(steam_folder());
     static const std::regex folder_entry("\"installdir\"\\s+\"([^\"]+)\"");
     for (const fs::path& library : libraries)
     {

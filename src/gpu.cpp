@@ -68,6 +68,7 @@
 #include <map>
 #include <mutex>
 #include <stdexcept>
+#include <string_view>
 #include <immintrin.h>
 #include <windows.h>
 #include <d3d12.h>
@@ -451,6 +452,7 @@ const Shadow_light& active_light()
     return game->options.shadows ? cascade_light : shadow_light;
 }
 uint32_t scene_generation = 0;
+bool briefing_scene = false;
 SDL_GPUTexture* blue_noise = nullptr;
 SDL_GPUTexture* occluders = nullptr;
 std::map<SDL_GPUTextureFormat, SDL_GPUGraphicsPipeline*> present_pipelines;
@@ -2252,14 +2254,26 @@ void route_draw(Command& command, const Gpu_vertex& vertex, uint32_t vertex_coun
     Gpu_draw& draw = command.draw;
     Gpu_texture* screen = draw.target;
     begin_picture(screen, false);
+    // The briefing turntable is often the first and only depth-writing object.
+    // Keep it on the interface camera so route_surface cannot replace its studio
+    // material with mission lighting, fog, temporal jitter or another tone map.
+    const bool preview = briefing_scene && draw.replacement_weapon;
+    if (preview)
+    {
+        draw.fragment.fog[3] = 0;
+        // The original mesh supplied baked vertex colours. The replacement
+        // has white vertices, so MODULATE2X would double its atlas in classic mode.
+        if (!game->options.advanced_renderer && !draw.vertex.lighting.use[0] && draw.fragment.colour[0][0] == 5)
+            draw.fragment.colour[0][0] = 4;
+    }
     if (screen->paged)
     {
-        if (draw.pipeline.depth_test && draw.pipeline.depth_write && draw.fragment.test[2])
+        if (!preview && draw.pipeline.depth_test && draw.pipeline.depth_write && draw.fragment.test[2])
             screen->world = true;
         draw.target = screen->page;
         return;
     }
-    const bool overlay = interface_draw(draw) && (screen->world || !screen->had_world);
+    const bool overlay = preview || (interface_draw(draw) && (screen->world || !screen->had_world));
     if (!screen->resolved && !overlay && screen->deferred && screen->deferred->upscaler)
     {
         const auto& upscaler = *screen->deferred->upscaler;
@@ -2276,7 +2290,7 @@ void route_draw(Command& command, const Gpu_vertex& vertex, uint32_t vertex_coun
             draw.vertex.projection[9] -= 2 * upscaler.jitter[1] / upscaler.height;
         }
     }
-    if (screen->deferred && !screen->resolved)
+    if (!preview && screen->deferred && !screen->resolved)
         route_surface(command, *screen->deferred, screen->scene ? screen->scene : screen, vertex, vertex_count);
     if (!screen->scene)
         return;
@@ -3492,23 +3506,17 @@ bool original_shadow(const Gpu_draw& draw)
            (state.destination == 3 || state.destination == 4);
 }
 
-// Only nearby props and actors occlude the local fill. Classify a whole draw
-// in model space, never individual fragments of its camera-facing silhouette.
-void bound_caster(Command& command, std::span<const Gpu_vertex> vertices)
+void mesh_bounds(std::span<const Gpu_vertex> vertices, const Gpu_mesh* mesh, Strip_cache::Entry* entry, float* minimum, float* maximum)
 {
-    if (vertices.empty() || command.draw.pipeline.surface != surface_finished || !game->options.shadows)
-        return;
-    command.bounded = true;
-    auto* entry = command.cached ? &strips.slots[strips.slot[command.first_vertex]] : nullptr;
     if (entry && entry->bounded)
     {
-        std::copy_n(entry->low, 3, command.low);
-        std::copy_n(entry->high, 3, command.high);
+        std::copy_n(entry->low, 3, minimum);
+        std::copy_n(entry->high, 3, maximum);
     }
-    else if (command.mesh)
+    else if (mesh)
     {
-        std::copy_n(command.mesh->low, 3, command.low);
-        std::copy_n(command.mesh->high, 3, command.high);
+        std::copy_n(mesh->low, 3, minimum);
+        std::copy_n(mesh->high, 3, maximum);
     }
     else
     {
@@ -3519,15 +3527,26 @@ void bound_caster(Command& command, std::span<const Gpu_vertex> vertices)
             low = _mm_min_ps(point, low);
             high = _mm_max_ps(point, high);
         }
-        std::memcpy(command.low, &low, sizeof(command.low));
-        std::memcpy(command.high, &high, sizeof(command.high));
+        std::memcpy(minimum, &low, 3 * sizeof(float));
+        std::memcpy(maximum, &high, 3 * sizeof(float));
         if (entry)
         {
             entry->bounded = true;
-            std::copy_n(command.low, 3, entry->low);
-            std::copy_n(command.high, 3, entry->high);
+            std::copy_n(minimum, 3, entry->low);
+            std::copy_n(maximum, 3, entry->high);
         }
     }
+}
+
+// Only nearby props and actors occlude the local fill. Classify a whole draw
+// in model space, never individual fragments of its camera-facing silhouette.
+void bound_caster(Command& command, std::span<const Gpu_vertex> vertices)
+{
+    if (vertices.empty() || command.draw.pipeline.surface != surface_finished || !game->options.shadows)
+        return;
+    command.bounded = true;
+    auto* entry = command.cached ? &strips.slots[strips.slot[command.first_vertex]] : nullptr;
+    mesh_bounds(vertices, command.mesh, entry, command.low, command.high);
     float diagonal = 0;
     for (int i = 0; i < 3; ++i)
     {
@@ -3660,6 +3679,12 @@ Gpu_geometry gpu_strip(std::span<const uint8_t> vertices, std::span<const uint8_
         strips.source_bytes += uint32_t(indices.size());
     }
     return {std::span(strips.vertices).subspan(entry.vertex, points), std::span(strips.indices).subspan(entry.index, elements)};
+}
+
+void gpu_bounds(const Gpu_geometry& geometry, bool cached, float* minimum, float* maximum)
+{
+    auto* entry = cached ? &strips.slots[strips.slot[geometry.vertices.data() - strips.vertices.data()]] : nullptr;
+    mesh_bounds(geometry.vertices, nullptr, entry, minimum, maximum);
 }
 
 Gpu_geometry gpu_allocate(size_t vertices, size_t indices)
@@ -3976,6 +4001,8 @@ void gpu_reset_strips()
 
 void gpu_enter_level(const char* scene)
 {
+    // InventoryMenu.zip is shared with the in-game inventory and leaves the enclosing scene intact.
+    briefing_scene = std::string_view(scene).ends_with("_briefing.zip") || std::strcmp(scene, "scenes\\mainmenu.zip") == 0;
     const bool snow = std::strstr(scene, "scenes\\c2-") || std::strstr(scene, "scenes\\c3-");
     // Instanced points fit the standard 48 MiB ring. Reserve the large
     // fallback only on discrete GPUs that need CPU-expanded billboards.

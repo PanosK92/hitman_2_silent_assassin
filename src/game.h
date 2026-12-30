@@ -55,6 +55,7 @@ struct Options
     bool modern_controls = true;
     bool modern_inventory = true;
     bool modern_sneaking = true;
+    bool modern_animations = true;
     bool hold_to_aim = true;
     bool shoulder_carry = true;
     bool dismemberment = true;

@@ -340,6 +340,7 @@ bool Model_pack::draw(const Gpu_draw& source, uint32_t count, const void* vertic
                 return true;
         }
         Gpu_draw draw = source;
+        draw.replacement_weapon = !masked;
         draw.textures[0] = sheet.atlas;
         draw.samplers[0].address_u = draw.samplers[0].address_v = 3;
         draw.samplers[0].mip = 2;
