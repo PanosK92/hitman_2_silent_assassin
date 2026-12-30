@@ -58,7 +58,7 @@ const std::vector<Setting>& settings_list()
     static const std::vector<Setting> list =
     {
         {"display", "display", "0", "Zero-based monitor index.", {}, 0, 15},
-        {"display", "window_mode", "windowed", "Windowed, a borderless window over the whole monitor, or fullscreen.", {"windowed", "borderless", "fullscreen"}},
+        {"display", "window_mode", "windowed", "Windowed, borderless or fullscreen. Alt+Enter toggles fullscreen. Menus leave the pointer free. Gameplay uses raw mouse input. Press Ctrl+M to free the pointer and click inside to resume without firing.", {"windowed", "borderless", "fullscreen"}},
         {"display", "aspect_ratio", "0", "Shape of the picture. 0 is the original 4:3, 3 is 16:10, 1 is 16:9, 2 is 21:9.", {"0", "3", "1", "2"}},
         {"display", "resolution", "2160", "Lines the game draws. Auto follows the monitor.", {"auto", "480", "720", "1080", "1440", "2160"}},
         {"display", "backend", "auto", "Graphics API. Auto uses DirectX 12, and Vulkan where that is missing.", {"auto", "direct3d12", "vulkan"}},

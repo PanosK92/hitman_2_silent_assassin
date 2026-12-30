@@ -262,7 +262,7 @@ void Model_pack::finish_loading()
         if (!sheet.pending->levels.empty() && !sheet.pending->material.empty())
         {
             sheet.separate_properties = !sheet.pending->properties.empty();
-            sheet.atlas = upload_override(*sheet.pending);
+            sheet.atlas = upload_override(*sheet.pending, true);
         }
         else
             log_line("Incomplete material %s in %s, keeping the original models", name.c_str(), label.c_str());

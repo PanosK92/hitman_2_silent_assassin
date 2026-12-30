@@ -11,6 +11,7 @@
 #include <functional>
 #include <fstream>
 #include <mutex>
+#include <semaphore>
 #include <set>
 #include <sstream>
 #include <thread>
@@ -45,28 +46,41 @@ std::string file_name(std::string name)
     return name;
 }
 
+// A 4K PBR set needs several hundred MiB while decoded. Keep the original
+// four workers on small machines and leave CPU time for the guest and driver.
+unsigned texture_workers()
+{
+    static const unsigned count = std::clamp(std::thread::hardware_concurrency() / 2, 4u,
+        SDL_GetSystemRAM() >= 24000 ? 12u : SDL_GetSystemRAM() >= 12000 ? 7u : 4u);
+    return count;
+}
+
 // Reading and writing pictures happens on these threads, so that the game does not wait. They live as long as the game.
-void run_later(std::function<void()> work)
+void run_later(std::function<void()> work, bool background = false)
 {
     struct Queue
     {
         std::mutex lock;
         std::condition_variable wake;
-        std::deque<std::function<void()>> work;
+        std::deque<std::function<void()>> work, background;
     };
     static Queue& queue = []() -> Queue&
     {
         Queue& made = *new Queue;
-        for (int i = 0; i < 4; ++i)
+        for (unsigned i = 0; i < texture_workers(); ++i)
         {
-            std::thread([&made]
+            // Keep a lane open for the first menu page even during a cold
+            // start with dozens of pending high-resolution model sheets.
+            std::thread([&made, foreground = i == 0]
             {
                 for (;;)
                 {
                     std::unique_lock<std::mutex> hold(made.lock);
-                    made.wake.wait(hold, [&] { return !made.work.empty(); });
-                    const std::function<void()> next = std::move(made.work.front());
-                    made.work.pop_front();
+                    made.wake.wait(hold, [&] { return !made.work.empty() || (!foreground && !made.background.empty()); });
+                    // Menu and scene requests take priority over model preloading.
+                    auto& requests = made.work.empty() ? made.background : made.work;
+                    auto next = std::move(requests.front());
+                    requests.pop_front();
                     hold.unlock();
                     next();
                 }
@@ -76,29 +90,48 @@ void run_later(std::function<void()> work)
     }();
     {
         std::lock_guard<std::mutex> hold(queue.lock);
-        queue.work.push_back(std::move(work));
+        (background ? queue.background : queue.work).push_back(std::move(work));
     }
-    queue.wake.notify_one();
+    if (background)
+        queue.wake.notify_all();
+    else
+        queue.wake.notify_one();
 }
 
-// Blue, green, red, alpha; empty if the file cannot be used.
-std::vector<uint8_t> read_picture(const std::filesystem::path& path, uint32_t& width, uint32_t& height)
+// Scalar maps only need the green channel. Avoid expanding them to a second
+// RGBA surface and then copying that whole surface into another allocation.
+std::vector<uint8_t> read_picture(const std::filesystem::path& path, uint32_t& width, uint32_t& height, bool scalar = false)
 {
-    SDL_Surface* read = SDL_LoadPNG(path.u8string().c_str());
-    SDL_Surface* picture = read ? SDL_ConvertSurface(read, SDL_PIXELFORMAT_ARGB8888) : nullptr;
-    SDL_DestroySurface(read);
-    if (!picture || (uint32_t)std::max(picture->w, picture->h) > largest_side)
+    std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> image(SDL_LoadPNG(path.u8string().c_str()), SDL_DestroySurface);
+    if (!image || (uint32_t)std::max(image->w, image->h) > largest_side)
     {
-        log_line("Texture %s could not be used: %s", path.u8string().c_str(), picture ? "larger than 16384" : SDL_GetError());
-        SDL_DestroySurface(picture);
+        log_line("Texture %s could not be used: %s", path.u8string().c_str(), image ? "larger than 16384" : SDL_GetError());
         return {};
     }
-    width = (uint32_t)picture->w;
-    height = (uint32_t)picture->h;
-    std::vector<uint8_t> pixels((size_t)width * height * 4);
-    for (uint32_t y = 0; y < height; ++y)
-        std::memcpy(pixels.data() + (size_t)y * width * 4, static_cast<const uint8_t*>(picture->pixels) + (size_t)y * picture->pitch, (size_t)width * 4);
-    SDL_DestroySurface(picture);
+    width = (uint32_t)image->w;
+    height = (uint32_t)image->h;
+    std::vector<uint8_t> pixels((size_t)width * height * (scalar ? 1 : 4));
+    const bool green_second = image->format == SDL_PIXELFORMAT_RGBA32 || image->format == SDL_PIXELFORMAT_BGRA32 ||
+                              image->format == SDL_PIXELFORMAT_RGB24 || image->format == SDL_PIXELFORMAT_BGR24;
+    if ((scalar && !green_second) || SDL_ISPIXELFORMAT_INDEXED(image->format))
+    {
+        image.reset(SDL_ConvertSurface(image.get(), SDL_PIXELFORMAT_ARGB8888));
+        if (!image)
+            return {};
+    }
+    if (scalar)
+    {
+        const int stride = SDL_BYTESPERPIXEL(image->format);
+        for (uint32_t y = 0; y < height; ++y)
+        {
+            const auto* row = static_cast<const uint8_t*>(image->pixels) + (size_t)y * image->pitch;
+            for (uint32_t x = 0; x < width; ++x)
+                pixels[(size_t)y * width + x] = row[stride * x + 1];
+        }
+    }
+    else if (!SDL_ConvertPixels(image->w, image->h, image->format, image->pixels, image->pitch,
+                                SDL_PIXELFORMAT_ARGB8888, pixels.data(), image->w * 4))
+        return {};
     return pixels;
 }
 
@@ -172,26 +205,21 @@ constexpr const char* material_kinds[] = {"normal", "roughness", "metallic"};
 // The three other pictures of a material, packed into one.
 std::vector<uint8_t> read_material(const std::filesystem::path (&paths)[3], uint32_t width, uint32_t height)
 {
-    std::vector<uint8_t> packed((size_t)width * height * 4);
+    std::vector<uint8_t> packed;
     for (int kind = 0; kind < 3; ++kind)
     {
         uint32_t own_width = 0, own_height = 0;
-        const std::vector<uint8_t> pixels = read_picture(paths[kind], own_width, own_height);
-        if (own_width != width || own_height != height)
+        auto pixels = read_picture(paths[kind], own_width, own_height, kind != 0);
+        if (pixels.empty() || own_width != width || own_height != height)
         {
             log_line("Texture %s is not the size of its albedo; the material is not used", paths[kind].u8string().c_str());
             return {};
         }
-        for (size_t at = 0; at < pixels.size(); at += 4)
-        {
-            if (kind == 0)
-            {
-                packed[at + 1] = pixels[at + 1];
-                packed[at + 2] = pixels[at + 2];
-            }
-            else
-                packed[at + (kind == 1 ? 0 : 3)] = pixels[at + 1];
-        }
+        if (kind == 0)
+            packed = std::move(pixels);
+        else
+            for (size_t i = 0; i < pixels.size(); ++i)
+                packed[4 * i + (kind == 1 ? 0 : 3)] = pixels[i];
     }
     return packed;
 }
@@ -235,6 +263,21 @@ std::vector<uint8_t> unpack(uint32_t format, uint32_t width, uint32_t height, co
     return pixels;
 }
 
+// The top level of a block-compressed texture must stay four-pixel aligned.
+unsigned skip_levels(uint32_t width, uint32_t height, uint32_t maximum, bool compressed)
+{
+    unsigned count = 0;
+    while (std::max(width, height) > maximum && std::max(width, height) > 1)
+    {
+        if (compressed && (((width | height) & 7) || std::min(width, height) < 8))
+            break;
+        width = std::max(1u, width / 2);
+        height = std::max(1u, height / 2);
+        ++count;
+    }
+    return count;
+}
+
 // Reuse the GPU blocks across levels and runs. The key includes all five paths, including
 // absent maps, so adding, replacing or removing a companion invalidates the whole set.
 struct Block_cache
@@ -270,7 +313,7 @@ struct Block_cache
         path.replace_extension(".bc");
     }
 
-    bool load(Texture_file& file) const
+    bool load(Texture_file& file, uint32_t maximum) const
     {
         if (path.empty())
             return false;
@@ -282,11 +325,16 @@ struct Block_cache
         const uint32_t w = info[0], h = info[1], count = info[2];
         if (!w || !h || w > largest_side || h > largest_side || (w | h) % 4 || (count != 1 && count != 3 && count != 4))
             return false;
+        // Keep one full-quality disk entry across hardware and quality changes.
+        // Seek past unused high mips in every channel, keeping BC alignment.
+        const unsigned skip = count > 1 ? skip_levels(w, h, maximum, true) : 0;
         Texture_file result;
         std::vector<std::vector<uint8_t>>* chains[] = {&result.levels, &result.material, &result.properties, &result.parallax};
         for (uint32_t i = 0; i < count; ++i)
         {
-            for (uint32_t x = w, y = h;; x = std::max(1u, x / 2), y = std::max(1u, y / 2))
+            for (uint32_t mip = 0; mip < skip; ++mip)
+                input.seekg(uint64_t(w >> mip) * (h >> mip) / (i == 3 ? 2 : 1), std::ios::cur);
+            for (uint32_t x = w >> skip, y = h >> skip;; x = std::max(1u, x / 2), y = std::max(1u, y / 2))
             {
                 auto& data = chains[i]->emplace_back(((x + 3) / 4) * ((y + 3) / 4) * (i == 3 ? 8 : 16));
                 if (!input.read(reinterpret_cast<char*>(data.data()), data.size()))
@@ -295,8 +343,9 @@ struct Block_cache
                     break;
             }
         }
-        file.width = w;
-        file.height = h;
+        file.width = w >> skip;
+        file.height = h >> skip;
+        file.reduced = skip != 0;
         file.levels = std::move(result.levels);
         file.material = std::move(result.material);
         file.properties = std::move(result.properties);
@@ -336,13 +385,18 @@ uint32_t texture_created(Cpu& c)
 }
 }
 
-std::shared_ptr<Texture_file> texture_font(std::vector<uint8_t> pixels)
+std::shared_ptr<Texture_file> texture_ui(std::vector<uint8_t> pixels, uint32_t side)
 {
     auto file = std::make_shared<Texture_file>();
-    file->width = file->height = font_side;
-    file->levels = with_levels(std::move(pixels), font_side, font_side);
+    file->width = file->height = side;
+    file->levels = with_levels(std::move(pixels), side, side);
     file->finish();
     return file;
+}
+
+unsigned texture_queue_limit()
+{
+    return texture_workers() * 2;
 }
 
 void textures_start()
@@ -389,16 +443,29 @@ void textures_watch(Cpu& c)
     c.wr32(create_texture_slot, thunk_create("Textures: create", texture_created));
 }
 
-static std::shared_ptr<Texture_file> load_override(const std::string& name, const std::filesystem::path& path, const std::filesystem::path (&others)[3], int there, const std::filesystem::path& parallax, uint32_t original_side, bool relief = false)
+void Texture_file::limit_side(uint32_t maximum)
+{
+    const unsigned skip = skip_levels(width, height, maximum, compressed);
+    if (!skip)
+        return;
+    width = std::max(1u, width >> skip);
+    height = std::max(1u, height >> skip);
+    for (auto* chain : {&levels, &material, &properties, &parallax})
+        if (!chain->empty())
+            chain->erase(chain->begin(), chain->begin() + skip);
+    reduced = true;
+}
+
+static std::shared_ptr<Texture_file> load_override(const std::string& name, const std::filesystem::path& path, const std::filesystem::path (&others)[3], int there, const std::filesystem::path& parallax, uint32_t original_side, uint32_t maximum, bool relief = false)
 {
     auto file = std::make_shared<Texture_file>();
-    run_later([file, path, others, there, parallax, original_side, relief]
+    run_later([file, path, others, there, parallax, original_side, maximum, relief]
     {
         std::optional<Block_cache> cache;
         if (gpu_compression_available())
         {
             cache.emplace(path, others, parallax);
-            if (cache->load(*file))
+            if (cache->load(*file, maximum))
             {
                 file->source_unchanged = [path, others, parallax, key = cache->key]
                 {
@@ -426,15 +493,9 @@ static std::shared_ptr<Texture_file> load_override(const std::string& name, cons
                 if (!file->material.empty() && !parallax.empty())
                 {
                     uint32_t width = 0, height = 0;
-                    auto pixels = read_picture(parallax, width, height);
+                    auto pixels = read_picture(parallax, width, height, true);
                     if (width == file->width && height == file->height && !pixels.empty())
                     {
-                        // Discard the duplicate grey channels before making the mip chain.
-                        const size_t count = (size_t)width * height;
-                        for (size_t i = 0; i < count; ++i)
-                            pixels[i] = pixels[4 * i + 1];
-                        pixels.resize(count);
-                        pixels.shrink_to_fit();
                         file->parallax = with_levels(std::move(pixels), width, height, 1);
                         log_line("Parallax loaded: %s", parallax.filename().u8string().c_str());
                     }
@@ -445,7 +506,15 @@ static std::shared_ptr<Texture_file> load_override(const std::string& name, cons
         }
         if (!file->levels.empty())
         {
-            file->compressed = cache && gpu_compress(*file);
+            // GPU compression owns temporary upload, download and compute
+            // buffers. Bound them independently of the CPU worker count.
+            if (cache)
+            {
+                static std::counting_semaphore<2> slots(2);
+                slots.acquire();
+                file->compressed = gpu_compress(*file);
+                slots.release();
+            }
             if (file->compressed && (there != 3 || !file->material.empty()) && (parallax.empty() || !file->parallax.empty()))
                 cache->save(*file);
             log_line("Texture %s: %s", path.filename().u8string().c_str(),
@@ -454,17 +523,10 @@ static std::shared_ptr<Texture_file> load_override(const std::string& name, cons
         // A full 4K set for every prop exceeds 16 GiB in Sicily. Keep the largest mip on
         // environment sheets and characters, and up to 16x native resolution on small materials.
         const uint32_t limit = std::max(1024u, 16 * original_side);
-        while (!file->compressed && !file->material.empty() && std::max(file->width, file->height) > limit)
-        {
-            file->width = std::max(1u, file->width / 2);
-            file->height = std::max(1u, file->height / 2);
-            file->levels.erase(file->levels.begin());
-            file->material.erase(file->material.begin());
-            if (!file->parallax.empty())
-                file->parallax.erase(file->parallax.begin());
-        }
+        if (!file->compressed && !file->material.empty())
+            file->limit_side(limit);
         file->finish();
-    });
+    }, relief);
     log_line("Texture %s: the player's%s", name.c_str(), there == 3 ? ", a material" : there ? "; its material is not complete, so only the colour is used" : "");
     return file;
 }
@@ -473,10 +535,10 @@ std::shared_ptr<Texture_file> model_material(const std::filesystem::path& base)
 {
     const auto file = [&](const char* tail) { return std::filesystem::path(base) += tail; };
     const std::filesystem::path others[] = {file("_normal.png"), file("_roughness.png"), file("_metallic.png")};
-    return load_override(base.filename().u8string(), file(".png"), others, 3, {}, 256, true);
+    return load_override(base.filename().u8string(), file(".png"), others, 3, {}, 256, UINT32_MAX, true);
 }
 
-std::shared_ptr<Texture_file> texture_replacement(const std::string& name, uint32_t original_side)
+std::shared_ptr<Texture_file> texture_replacement(const std::string& name, uint32_t original_side, uint32_t maximum)
 {
     const auto found = files.find(lower(file_name(name)));
     if (found == files.end())
@@ -491,9 +553,12 @@ std::shared_ptr<Texture_file> texture_replacement(const std::string& name, uint3
         others[kind] = other->second;
         ++there;
     }
+    // Keep colour-only replacements such as UI pages at full resolution.
+    if (there == 3 && !maximum)
+        return nullptr;
     const auto depth = files.find(found->first + "_parallax");
     const std::filesystem::path parallax = depth == files.end() ? std::filesystem::path{} : depth->second;
-    return load_override(name, found->second, others, there, parallax, original_side);
+    return load_override(name, found->second, others, there, parallax, original_side, maximum);
 }
 
 float texture_tessellation(const std::string& name)
@@ -558,7 +623,7 @@ void texture_save(const std::string& name, uint32_t format, uint32_t width, uint
     });
 }
 
-Gpu_texture* upload_override(Texture_file& file)
+Gpu_texture* upload_override(Texture_file& file, bool model)
 {
     auto upload = [&](Gpu_format format, std::vector<std::vector<uint8_t>>& levels) -> Gpu_texture*
     {
@@ -566,7 +631,7 @@ Gpu_texture* upload_override(Texture_file& file)
             return nullptr;
         auto* result = gpu_texture_create(format, file.width, file.height, (uint32_t)levels.size(), false);
         for (uint32_t i = 0; i < levels.size(); ++i)
-            gpu_texture_upload(result, i, std::max(1u, file.width >> i), std::max(1u, file.height >> i), std::move(levels[i]));
+            gpu_texture_upload(result, i, std::max(1u, file.width >> i), std::max(1u, file.height >> i), std::move(levels[i]), model);
         return result;
     };
     auto* replacement = upload(file.compressed ? Gpu_format::bc7 : Gpu_format::bgra8, file.levels);

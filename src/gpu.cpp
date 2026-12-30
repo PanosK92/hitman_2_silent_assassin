@@ -81,6 +81,12 @@ struct Gpu_mesh_buffers
     SDL_GPUBuffer* indices = nullptr;
 };
 
+struct World_setup
+{
+    std::future<std::unique_ptr<Upscaler>> upscaler;
+    std::future<std::unique_ptr<Aether>> gi;
+};
+
 struct Gpu_texture
 {
     SDL_GPUTexture* handle = nullptr;
@@ -103,6 +109,7 @@ struct Gpu_texture
     Gpu_texture* parked = nullptr;
     std::unique_ptr<Upscaler> standby; // only the classic screen can hold an inactive context
     std::unique_ptr<Aether> standby_gi;
+    std::unique_ptr<World_setup> starting;
     bool begun = false, paged = false;        // something was drawn in this picture; it goes to the page
     bool resolved = false;                    // this picture's scene has been tone mapped
     bool world = false, had_world = false;    // the world was drawn in this picture, in the last one
@@ -312,9 +319,17 @@ std::vector<Caster> casters;
 std::vector<Command> held; // in the order the game drew them, over the surfaces of held_over
 Deferred* held_over = nullptr;
 Gpu_texture* held_target = nullptr;
-std::vector<Upload> uploads;
+// One writer per queue. The model worker never borrows the renderer's
+// geometry staging area or retires a fence owned by the game thread.
+struct Upload_batch
+{
+    std::vector<Upload> items;
+    size_t bytes = 0;
+    SDL_GPUFence* previous = nullptr;
+    SDL_GPUTransferBuffer* staging = nullptr;
+};
+Upload_batch frame_uploads, model_uploads;
 bool snow_scene = false, dense_snow = false, resize_staging = false;
-size_t upload_bytes = 0;
 // DrawPageStrips submits many unchanged ranges from mutable pages.
 // Keep one bounded, append-only copy of verified strips per scene. New
 // sections use the normal frame transfer and never overwrite an older draw.
@@ -757,8 +772,9 @@ void finish_triangles()
     trace_draws.clear();
 }
 
-void run_uploads(SDL_GPUCommandBuffer* buffer, bool textures_only = false)
+void run_uploads(SDL_GPUCommandBuffer* buffer, Upload_batch& batch, bool textures_only = false)
 {
+    const auto& uploads = batch.items;
     // Both formats share one vertex buffer. Align each stream to
     // its own stride so the index buffer and ordinary draws stay unchanged.
     const uint32_t ordinary = textures_only ? 0 : (uint32_t)(used_vertices * sizeof(Gpu_vertex));
@@ -792,9 +808,24 @@ void run_uploads(SDL_GPUCommandBuffer* buffer, bool textures_only = false)
         return;
     // Reuse the geometry staging allocation, cycling while earlier frames are
     // in flight. Large texture loads do not set the persistent buffer size.
-    const bool transient = !uploads.empty() && total > upload_capacity;
-    SDL_GPUTransferBuffer* transfer = geometry_upload;
-    if (total > upload_capacity)
+    const bool independent = &batch == &model_uploads;
+    // Cycle a load-local transfer buffer instead of allocating and discarding
+    // several GiB of driver memory across a large mission. The previous
+    // fence limits this to two concurrent copies. Allow for mip alignment.
+    constexpr uint32_t capacity = 136u << 20;
+    const bool pooled = textures_only && total >= (64u << 20) && total <= capacity;
+    const bool transient = !pooled && (independent || (!uploads.empty() && total > upload_capacity));
+    SDL_GPUTransferBuffer* transfer = independent ? nullptr : geometry_upload;
+    if (pooled)
+    {
+        if (!batch.staging)
+        {
+            const SDL_GPUTransferBufferCreateInfo info = {SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, capacity, 0};
+            batch.staging = SDL_CreateGPUTransferBuffer(device, &info);
+        }
+        transfer = batch.staging;
+    }
+    else if (independent || total > upload_capacity)
     {
         const uint32_t size = transient ? total : std::max(total, std::max(upload_capacity * 2, 1u << 20));
         SDL_GPUTransferBufferCreateInfo info = {SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, size, 0};
@@ -2320,8 +2351,8 @@ void finish_batch()
         }
     }
     commands.clear();
-    uploads.clear();
-    upload_bytes = 0;
+    frame_uploads.items.clear();
+    frame_uploads.bytes = 0;
     terrain.patches.clear();
     terrain.vertices = terrain.indices = terrain.blades = 0;
     used_vertices = 0;
@@ -2353,13 +2384,13 @@ void flush()
     // What is held back uses this batch's vertices.
     if (held_over)
         light_surfaces(*held_over, held_target);
-    if (commands.empty() && uploads.empty())
+    if (commands.empty() && frame_uploads.items.empty())
         return;
     SDL_GPUCommandBuffer* buffer = SDL_AcquireGPUCommandBuffer(device);
     if (!buffer)
         failed("starting a command buffer");
     samplers_written = 0;
-    run_uploads(buffer);
+    run_uploads(buffer, frame_uploads);
     run_commands(buffer);
     if (!SDL_SubmitGPUCommandBuffer(buffer))
         failed("submitting a frame");
@@ -2582,30 +2613,72 @@ static ID3D12Device* native_device()
     return native ? static_cast<ID3D12Device*>(native(device)) : nullptr;
 }
 
-static uint64_t spare_video_memory(bool retaining = false, bool discrete_only = false)
+// D3D12 exposes the adapter LUID. SDL's Vulkan backend exposes a name, so
+// only trust a unique DXGI match. Other drivers keep the previous behaviour.
+static bool local_memory(DXGI_QUERY_VIDEO_MEMORY_INFO& memory, bool discrete_only, bool allow_vulkan)
 {
-    // Keep the stock path on small adapters and when a budget is unavailable.
-    if (SDL_strcmp(SDL_GetGPUDeviceDriver(device), "direct3d12"))
-        return 0;
     using Microsoft::WRL::ComPtr;
+    const bool d3d = SDL_strcmp(SDL_GetGPUDeviceDriver(device), "direct3d12") == 0;
+    if (!d3d && !allow_vulkan)
+        return false;
     const auto dxgi = GetModuleHandleW(L"dxgi.dll");
     if (!dxgi)
-        return 0;
+        return false;
     auto create = reinterpret_cast<HRESULT(WINAPI*)(REFIID, void**)>(GetProcAddress(dxgi, "CreateDXGIFactory1"));
-    auto* gpu = native_device();
     ComPtr<IDXGIFactory4> factory;
     ComPtr<IDXGIAdapter3> adapter;
-    DXGI_QUERY_VIDEO_MEMORY_INFO memory = {};
-    if (!gpu || !create || FAILED(create(IID_PPV_ARGS(&factory))) ||
-        FAILED(factory->EnumAdapterByLuid(gpu->GetAdapterLuid(), IID_PPV_ARGS(&adapter))) ||
-        FAILED(adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &memory)))
-        return 0;
-    if (discrete_only)
+    if (!create || FAILED(create(IID_PPV_ARGS(&factory))))
+        return false;
+    if (d3d)
     {
-        D3D12_FEATURE_DATA_ARCHITECTURE architecture = {};
-        if (FAILED(gpu->CheckFeatureSupport(D3D12_FEATURE_ARCHITECTURE, &architecture, sizeof(architecture))) || architecture.UMA)
-            return 0;
+        auto* gpu = native_device();
+        if (!gpu || FAILED(factory->EnumAdapterByLuid(gpu->GetAdapterLuid(), IID_PPV_ARGS(&adapter))))
+            return false;
+        if (discrete_only)
+        {
+            D3D12_FEATURE_DATA_ARCHITECTURE architecture = {};
+            if (FAILED(gpu->CheckFeatureSupport(D3D12_FEATURE_ARCHITECTURE, &architecture, sizeof(architecture))) || architecture.UMA)
+                return false;
+        }
     }
+    else
+    {
+        const char* name = SDL_GetStringProperty(SDL_GetGPUDeviceProperties(device), SDL_PROP_GPU_DEVICE_NAME_STRING, "");
+        for (UINT i = 0; ; ++i)
+        {
+            ComPtr<IDXGIAdapter1> candidate;
+            if (FAILED(factory->EnumAdapters1(i, &candidate)))
+                break;
+            DXGI_ADAPTER_DESC1 desc = {};
+            char label[512];
+            if (FAILED(candidate->GetDesc1(&desc)) ||
+                !WideCharToMultiByte(CP_UTF8, 0, desc.Description, -1, label, sizeof(label), nullptr, nullptr) ||
+                SDL_strcmp(name, label))
+                continue;
+            if (adapter || FAILED(candidate.As(&adapter)))
+                return false;
+        }
+    }
+    return adapter && SUCCEEDED(adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &memory)) && memory.Budget;
+}
+
+// One query at the start of a load. Keep room for targets, acceleration
+// structures and the upscaler, which the renderer may create after preloading.
+uint64_t gpu_texture_budget()
+{
+    DXGI_QUERY_VIDEO_MEMORY_INFO memory = {};
+    if (!local_memory(memory, false, true))
+        return UINT64_MAX;
+    const uint64_t reserve = std::clamp<uint64_t>(memory.Budget / 4, 512ull << 20, 3ull << 30);
+    const uint64_t free = memory.Budget > memory.CurrentUsage ? memory.Budget - memory.CurrentUsage : 0;
+    return free > reserve ? free - reserve : 0;
+}
+
+static uint64_t spare_video_memory(bool retaining = false, bool discrete_only = false)
+{
+    DXGI_QUERY_VIDEO_MEMORY_INFO memory = {};
+    if (!local_memory(memory, discrete_only, false))
+        return 0;
     // Leave at least 2 GiB for the scene, render targets, DXR and upscaler.
     constexpr uint64_t gib = 1ull << 30;
     const uint64_t reserve = std::max<uint64_t>(2 * gib, memory.Budget / 3);
@@ -3093,7 +3166,7 @@ void prepare_geometry(bool snow)
 }
 }
 
-static Gpu_texture* create_screen(uint32_t width, uint32_t height, std::unique_ptr<Upscaler> previous, std::unique_ptr<Aether> gi = {})
+static Gpu_texture* create_screen(uint32_t width, uint32_t height, std::unique_ptr<Upscaler> previous, std::unique_ptr<Aether> gi = {}, World_setup* setup = nullptr)
 {
     prepare_pipelines(game->options.advanced_renderer, game->options.hdr);
     prepare_geometry(snow_scene);
@@ -3104,10 +3177,14 @@ static Gpu_texture* create_screen(uint32_t width, uint32_t height, std::unique_p
     // provider can take seconds to initialize, even with a warm driver cache.
     const bool prepare = game->options.advanced_renderer || previous ||
                          (game->options.upscaler != "off" && spare_video_memory());
-    auto upscaler = Upscaler::create(device, width, height, std::move(previous), prepare);
+    if (setup && setup->gi.valid())
+        gi = setup->gi.get();
+    auto upscaler = setup && setup->upscaler.valid() ? setup->upscaler.get() :
+        Upscaler::create(device, width, height, std::move(previous), prepare, game->options.advanced_renderer);
     if (!game->options.advanced_renderer)
     {
         screen->standby = std::move(upscaler);
+        screen->standby_gi = std::move(gi);
         return screen;
     }
     Deferred* deferred = screen->deferred = new Deferred;
@@ -3169,9 +3246,24 @@ static Gpu_texture* create_screen(uint32_t width, uint32_t height, std::unique_p
     return screen;
 }
 
-Gpu_texture* gpu_screen_create(uint32_t width, uint32_t height)
+static Gpu_texture* menu_screen(uint32_t width, uint32_t height, std::unique_ptr<World_setup> starting)
 {
-    Gpu_texture* screen = create_screen(width, height, nullptr);
+    // Menus rely on 8-bit saturation even when presented through an HDR swapchain.
+    auto* page = gpu_texture_create(Gpu_format::bgra8, width, height, 1, true);
+    auto* screen = page;
+    if (game->options.hdr)
+    {
+        screen = create_wide(wide_format, width, height);
+        screen->page = page;
+        screen->paged = true;
+    }
+    screen->starting = std::move(starting);
+    return screen;
+}
+
+static Gpu_texture* world_screen(uint32_t width, uint32_t height, World_setup* setup)
+{
+    Gpu_texture* screen = create_screen(width, height, nullptr, {}, setup);
     // A classic launch with enhanced options selected can compile the
     // first Ctrl+G pipelines during loading. Leave targets, acceleration
     // structures and GI history unallocated until the renderer is active.
@@ -3184,10 +3276,38 @@ Gpu_texture* gpu_screen_create(uint32_t width, uint32_t height)
             shadow_pipeline(false);
             shadow_pipeline(true);
         }
-        if (choice.aether_gi)
+        if (choice.aether_gi && !screen->standby_gi)
             screen->standby_gi = Aether::prepare_pipelines(device, true);
     }
     return screen;
+}
+
+Gpu_texture* gpu_screen_create(uint32_t width, uint32_t height, bool starting)
+{
+    if (!starting)
+        return world_screen(width, height, nullptr);
+    auto setup = std::make_unique<World_setup>();
+    const bool active = game->options.advanced_renderer;
+    const Graphics_choice choice = chosen_graphics;
+    // These create private contexts on the same device. The render targets,
+    // global geometry buffers and draw caches stay on the game thread.
+    constexpr auto policy = std::launch::async | std::launch::deferred;
+    if (game->options.upscaler != "off" && (active || spare_video_memory()))
+        setup->upscaler = std::async(policy, [=] { return Upscaler::create(device, width, height, {}, true, active); });
+    if (choice.aether_gi && (active || spare_video_memory(false, true)))
+        setup->gi = std::async(policy, [=] { return Aether::prepare_pipelines(device, !active); });
+    prepare_geometry(false);
+    return menu_screen(width, height, std::move(setup));
+}
+
+void gpu_finish_world(Gpu_texture* screen)
+{
+    if (!screen->starting)
+        return;
+    flush();
+    auto* fresh = world_screen(screen->width, screen->height, screen->starting.get());
+    std::swap(*fresh, *screen);
+    gpu_texture_release(fresh);
 }
 
 Gpu_texture* gpu_texture_create(Gpu_format format, uint32_t width, uint32_t height, uint32_t levels, bool target)
@@ -3249,10 +3369,11 @@ void gpu_texture_release(Gpu_texture* texture)
         texture->deferred = nullptr;
         released_surfaces.push_back(deferred);
     }
+    if (texture->page)
+        released.push_back(texture->page);
     if (texture->scene)
     {
         released.push_back(texture->scene);
-        released.push_back(texture->page);
         if (texture->bloom[0])
             released.insert(released.end(), std::begin(texture->bloom), std::end(texture->bloom));
     }
@@ -3265,30 +3386,57 @@ void gpu_texture_material(Gpu_texture* texture, Gpu_texture* material, Gpu_textu
     texture->properties = properties;
 }
 
-void gpu_finish_uploads()
+// Submit complete chunks while decoding the next set. Keep at most one
+// previous chunk in flight and drain all uploads before entering the scene.
+static void submit_texture_uploads(Upload_batch& batch, bool finish)
 {
-    if (resize_staging)
+    auto& previous = batch.previous;
+    if (&batch == &frame_uploads && resize_staging)
     {
         prepare_geometry(snow_scene);
         resize_staging = false;
     }
-    if (uploads.empty())
-        return;
-    auto* buffer = SDL_AcquireGPUCommandBuffer(device);
-    if (!buffer)
-        failed("starting texture preload");
-    run_uploads(buffer, true);
-    auto* fence = SDL_SubmitGPUCommandBufferAndAcquireFence(buffer);
-    if (!fence)
-        failed("submitting texture preload");
-    uploads.clear();
-    upload_bytes = 0;
-    if (!SDL_WaitForGPUFences(device, true, &fence, 1))
-        failed("waiting for texture preload");
-    SDL_ReleaseGPUFence(device, fence);
+    SDL_GPUFence* next = nullptr;
+    if (!batch.items.empty())
+    {
+        auto* buffer = SDL_AcquireGPUCommandBuffer(device);
+        if (!buffer)
+            failed("starting texture preload");
+        run_uploads(buffer, batch, true);
+        next = SDL_SubmitGPUCommandBufferAndAcquireFence(buffer);
+        if (!next)
+            failed("submitting texture preload");
+        batch.items.clear();
+        batch.bytes = 0;
+    }
+    auto retire = [](SDL_GPUFence* fence)
+    {
+        if (!fence)
+            return;
+        if (!SDL_WaitForGPUFences(device, true, &fence, 1))
+            failed("waiting for texture preload");
+        SDL_ReleaseGPUFence(device, fence);
+    };
+    retire(previous);
+    previous = next;
+    if (finish)
+    {
+        retire(previous);
+        previous = nullptr;
+        if (batch.staging)
+        {
+            SDL_ReleaseGPUTransferBuffer(device, batch.staging);
+            batch.staging = nullptr;
+        }
+    }
 }
 
-void gpu_texture_upload(Gpu_texture* texture, uint32_t level, uint32_t width, uint32_t height, std::vector<uint8_t> data)
+void gpu_finish_uploads(bool model)
+{
+    submit_texture_uploads(model ? model_uploads : frame_uploads, true);
+}
+
+void gpu_texture_upload(Gpu_texture* texture, uint32_t level, uint32_t width, uint32_t height, std::vector<uint8_t> data, bool model)
 {
     // Recorded draws must still see the old contents.
     if (texture->pending)
@@ -3323,11 +3471,12 @@ void gpu_texture_upload(Gpu_texture* texture, uint32_t level, uint32_t width, ui
             texture->average = data[0] | (uint32_t(data[8]) << 24);
     }
     // The whole level can exceed the 32-bit copy buffer range. Bound staging
-    // memory and retire each batch before assembling the next one.
-    if (upload_bytes + data.size() > (128u << 20))
-        gpu_finish_uploads();
-    upload_bytes += data.size();
-    uploads.push_back({texture, level, width, height, std::move(data)});
+    // memory while the previous transfer completes.
+    auto& batch = model ? model_uploads : frame_uploads;
+    if (batch.bytes + data.size() > (128u << 20))
+        submit_texture_uploads(batch, false);
+    batch.bytes += data.size();
+    batch.items.push_back({texture, level, width, height, std::move(data)});
 }
 
 namespace
@@ -3963,7 +4112,9 @@ void gpu_clear(Gpu_texture* target, Gpu_texture* depth, uint32_t flags, uint32_t
     if (target->deferred && !target->deferred->done && !target->deferred->solids.empty() && !target->resolved)
         light_surfaces(*target->deferred, target->scene ? target->scene : target);
     begin_picture(target, (flags & 1) != 0);
-    if (target->scene)
+    if (target->starting && target->paged)
+        target = target->page;
+    else if (target->scene)
     {
         if (flags & 1)
             target->resolved = target->world = false;
@@ -4152,7 +4303,7 @@ void gpu_present(Gpu_texture* target)
             // a cut, including motion, GI, AO and the previous sky sample.
             auto& world = *fresh->deferred;
             if (previous)
-                world.upscaler = Upscaler::create(device, target->width, target->height, std::move(previous), true);
+                world.upscaler = Upscaler::create(device, target->width, target->height, std::move(previous), true, true);
             world.previous_poses.clear();
             world.previous_positions.clear();
             world.previous_solids.clear();
@@ -4166,7 +4317,8 @@ void gpu_present(Gpu_texture* target)
         else
         {
             gpu_texture_release(fresh);
-            fresh = create_screen(target->width, target->height, std::move(previous), std::move(target->standby_gi));
+            fresh = target->starting ? menu_screen(target->width, target->height, std::move(target->starting)) :
+                create_screen(target->width, target->height, std::move(previous), std::move(target->standby_gi));
         }
         fresh->had_world = target->had_world;
         std::swap(*fresh, *target);

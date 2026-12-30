@@ -555,8 +555,7 @@ void game_thread_main()
         page_table[0x422] = local_reference;
         page_table[0x5b0] = next_reference;
         camera_install(c);
-        if (game->options.focus_interactions || game->options.modern_inventory)
-            focus_install(c);
+        focus_install(c); // The live HUD also tells the host when to use raw camera input.
         if (game->options.shoulder_carry)
             carry_install(c);
         if (game->options.dismemberment)

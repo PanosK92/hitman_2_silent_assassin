@@ -345,7 +345,7 @@ Upscaler::Upscaler() : context(std::make_unique<Context>()) {}
 Upscaler::~Upscaler() = default;
 
 std::unique_ptr<Upscaler> Upscaler::create(SDL_GPUDevice* device, uint32_t output_width, uint32_t output_height,
-                                             std::unique_ptr<Upscaler> previous, bool prepare)
+                                             std::unique_ptr<Upscaler> previous, bool prepare, bool active)
 {
     const auto& provider = game->options.upscaler;
     const auto& quality = game->options.upscaler_quality;
@@ -355,7 +355,6 @@ std::unique_ptr<Upscaler> Upscaler::create(SDL_GPUDevice* device, uint32_t outpu
             provider_status = "";
         return {};
     }
-    const bool active = game->options.advanced_renderer;
     const char* status = active ? (provider == "dlss" ? " - DLSS" : provider == "xess" ? " - XeSS" : " - FSR")
                                 : " - Upscaling requires advanced renderer (native)";
     if (!prepare)

@@ -4,10 +4,17 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cmath>
 #include <string>
 #include <vector>
 
 // The launcher holds every option, so the main menu and the pause menu go without their Options entry.
+
+float menu_margin()
+{
+    const Options& options = game->options;
+    return options.height == 480 ? std::max(0.f, (options.width - 640) * 0.5f) : 0.f;
+}
 
 namespace
 {
@@ -105,7 +112,23 @@ template<uint32_t open> uint32_t open_without_options(Cpu& c)
 {
     const uint32_t self = c.r[1];
     call_guest(open, {arg(c, 0), arg(c, 1)}, true);
-    remove_entry(c, c.rd32(self + 0x6e), "3Options");
+    const uint32_t menu = c.rd32(self + 0x6e);
+    remove_entry(c, menu, "3Options");
+    if constexpr (open == main_menu_open)
+    {
+        // Move the whole group in the game's own layout so the hit boxes and
+        // keyboard selection stay with the labels. Its authored left inset is 79.
+        const uint32_t buttons = find_window(c, menu, "Buttons");
+        if (buttons && menu_margin() > 0)
+        {
+            static const uint32_t position = heap_alloc(12, true);
+            const Place original = place_of(c, buttons);
+            c.wr32(position, std::bit_cast<uint32_t>(79.f - menu_margin()));
+            c.wr32(position + 4, original[1]);
+            c.wr32(position + 8, original[2]);
+            call_method(c, buttons, set_position, {position});
+        }
+    }
     return ret_stdcall(c, 0, 2);
 }
 
@@ -121,4 +144,37 @@ void menu_install(Cpu& c)
 {
     replace_method(c, main_menu_open_slot, main_menu_open, "Main menu: open", open_without_options<main_menu_open>);
     replace_method(c, pause_menu_open_slot, pause_menu_open, "Pause menu: open", open_without_options<pause_menu_open>);
+}
+
+// Rasterise in the original 32 x 32 sprite space. The guest draws a bright
+// additive fill and a dark alpha blended outline at the very same hotspot.
+std::vector<uint8_t> menu_pointer(bool outline)
+{
+    struct Point { float x, y; };
+    constexpr Point arrow[] = {{1.5f, 1.5f}, {17, 11}, {10.5f, 12}, {15, 19}, {11, 21}, {7, 14}, {2, 19}};
+    std::vector<uint8_t> pixels(pointer_side * pointer_side * 4);
+    for (unsigned y = 0; y < pointer_side; ++y)
+    {
+        for (unsigned x = 0; x < pointer_side; ++x)
+        {
+            const float px = (x + .5f) * 32 / pointer_side, py = (y + .5f) * 32 / pointer_side;
+            bool inside = false;
+            float distance = 100;
+            Point a = arrow[std::size(arrow) - 1];
+            for (const Point b : arrow)
+            {
+                const float dx = b.x - a.x, dy = b.y - a.y;
+                if ((a.y > py) != (b.y > py) && px < a.x + dx * (py - a.y) / dy)
+                    inside = !inside;
+                const float t = std::clamp(((px - a.x) * dx + (py - a.y) * dy) / (dx * dx + dy * dy), 0.f, 1.f);
+                const float u = px - a.x - t * dx, v = py - a.y - t * dy;
+                distance = std::min(distance, u * u + v * v);
+                a = b;
+            }
+            auto* pixel = pixels.data() + 4 * (y * pointer_side + x);
+            pixel[0] = pixel[1] = pixel[2] = outline ? 12 : (inside ? 255 : 0);
+            pixel[3] = outline ? (distance < .49f ? 255 : 0) : 255;
+        }
+    }
+    return pixels;
 }

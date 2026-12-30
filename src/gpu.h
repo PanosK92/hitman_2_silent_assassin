@@ -147,7 +147,8 @@ bool gpu_shadow_light(float* direction);
 Gpu_texture* gpu_texture_create(Gpu_format format, uint32_t width, uint32_t height, uint32_t levels, bool target);
 // The picture the game draws. With HDR on, its world is drawn into a floating point scene without a limit at white, which is tone mapped
 // into the picture when the interface starts.
-Gpu_texture* gpu_screen_create(uint32_t width, uint32_t height);
+Gpu_texture* gpu_screen_create(uint32_t width, uint32_t height, bool starting);
+void gpu_finish_world(Gpu_texture* screen);
 // The texture holds a shadow the game lays over the world. Real-time shadows take its place.
 void gpu_texture_painted_shadow(Gpu_texture* texture);
 // The texture is the albedo of a material, whose roughness, normal and metallic are in the other (blue; green and red; alpha). It is
@@ -155,9 +156,11 @@ void gpu_texture_painted_shadow(Gpu_texture* texture);
 void gpu_texture_material(Gpu_texture* texture, Gpu_texture* material, Gpu_texture* parallax, Gpu_texture* properties);
 void gpu_texture_release(Gpu_texture* texture);
 // Data in the texture's own format: tightly packed rows of pixels or blocks.
-void gpu_texture_upload(Gpu_texture* texture, uint32_t level, uint32_t width, uint32_t height, std::vector<uint8_t> data);
+void gpu_texture_upload(Gpu_texture* texture, uint32_t level, uint32_t width, uint32_t height, std::vector<uint8_t> data, bool model = false);
 // Submit pending texture copies without disturbing the current frame's commands or geometry.
-void gpu_finish_uploads();
+void gpu_finish_uploads(bool model = false);
+// Remaining material budget at scene load, or UINT64_MAX if unavailable.
+uint64_t gpu_texture_budget();
 // Spare local memory for custom textures when Ctrl+G is the only thing masking them.
 uint64_t gpu_standby_budget();
 // A rigid replacement model retains the CPU geometry for ray tracing.

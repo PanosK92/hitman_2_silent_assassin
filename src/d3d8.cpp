@@ -9,6 +9,9 @@
 #include "aether.h"
 #include "textures.h"
 #include "fonts.h"
+#include "menu.h"
+#include "host.h"
+#include "focus.h"
 #include "wheel.h"
 #include "imports.h"
 #include "animations.h"
@@ -125,6 +128,23 @@ std::map<std::string, std::weak_ptr<Replacement>> materials;
 std::deque<std::shared_ptr<Replacement>> loading;
 uint32_t named_count = 0, material_count = 0;
 uint64_t preload_start = 0, standby_budget = 0;
+uint64_t material_budget = UINT64_MAX, upload_bytes = 0;
+uint32_t reduced_count = 0, fallback_count = 0;
+
+// Leave enough space for later surfaces on large maps. Recheck after decoding
+// since earlier requests may still have been queued.
+uint32_t material_limit()
+{
+    if (!material_budget)
+        return 0;
+    if (material_budget < (128ull << 20))
+        return 512;
+    if (material_budget < (512ull << 20))
+        return 1024;
+    if (material_budget < (1ull << 30))
+        return 2048;
+    return UINT32_MAX;
+}
 
 struct Texture : Com_object
 {
@@ -134,7 +154,9 @@ struct Texture : Com_object
     Gpu_texture* gpu = nullptr;
     std::shared_ptr<Replacement> replacement;
     std::string pending_name;
-    bool hd_font = false;
+    bool hd_ui = false;
+    int menu_anchor = 0;
+    bool pointer = false;
     float tessellation = -1;
     bool grass = false;
     bool stock_cypress = false;
@@ -239,6 +261,7 @@ struct Device : Com_object
     bool recording = false;
     State_block recorded;
     Model_pack weapons, props;
+    std::future<void> loading_models;
     uint32_t sort_links = 0;
     std::vector<std::shared_ptr<Replacement>> reloading;
     unsigned reload_frames = 0;
@@ -246,6 +269,8 @@ struct Device : Com_object
     {
         reloading.clear();
         region_release(sort_links);
+        if (loading_models.valid())
+            loading_models.get();
         weapons.release();
         props.release();
     }
@@ -506,7 +531,7 @@ void upload_original(Cpu& c, Texture* texture)
     }
 }
 
-// Four decoder threads can work on the next batch while this one uploads.
+// Decoder threads can work on the next batch while this one uploads.
 // Do not retain an entire level of uncompressed mip chains in host memory.
 void upload_next()
 {
@@ -516,28 +541,36 @@ void upload_next()
     file->loaded.wait(false);
     if (!file->levels.empty() && material.use_count() > 1)
     {
-        if (material->standby)
+        if (!material->standby && !file->material.empty())
+            file->limit_side(material_limit());
+        // Count whole mip chains and allow 64 KiB of alignment per resource.
+        uint64_t bytes = 0;
+        for (const auto* chain : {&file->levels, &file->material, &file->properties, &file->parallax})
         {
-            // Count whole mip chains and allow 64 KiB of alignment per resource.
-            uint64_t bytes = 0;
-            for (const auto* chain : {&file->levels, &file->material, &file->properties, &file->parallax})
+            if (!chain->empty())
+                bytes += 65536;
+            for (const auto& level : *chain)
+                bytes += level.size();
+        }
+        if (material->standby || !file->material.empty())
+        {
+            uint64_t& remaining = material->standby ? standby_budget : material_budget;
+            if (bytes > remaining)
             {
-                if (!chain->empty())
-                    bytes += 65536;
-                for (const auto& level : *chain)
-                    bytes += level.size();
-            }
-            if (bytes > standby_budget)
-            {
+                // The original has already been uploaded and remains visible.
                 material->deferred = true;
-                standby_budget = 0;
+                remaining = 0;
+                ++fallback_count;
                 file.reset();
                 return;
             }
-            standby_budget -= bytes;
+            remaining -= bytes;
         }
+        upload_bytes += bytes;
+        reduced_count += file->reduced;
         material->gpu = upload_override(*file);
-        material->source_unchanged = std::move(file->source_unchanged);
+        if (!file->reduced)
+            material->source_unchanged = std::move(file->source_unchanged);
         if (material->gpu && material->shadow)
             gpu_texture_painted_shadow(material->gpu);
     }
@@ -557,7 +590,7 @@ void queue_replacement(Texture* texture, const std::string& name, std::shared_pt
             }
     }
     const auto& original = texture->levels.front();
-    auto file = font ? font : texture_replacement(name, std::max(original.width, original.height));
+    auto file = font ? font : texture_replacement(name, std::max(original.width, original.height), material_limit());
     if (!file)
         return;
     auto material = std::make_shared<Replacement>();
@@ -569,7 +602,7 @@ void queue_replacement(Texture* texture, const std::string& name, std::shared_pt
     texture->replacement = material;
     loading.push_back(std::move(material));
     ++material_count;
-    if (loading.size() >= 8)
+    if (loading.size() >= texture_queue_limit())
         upload_next();
 }
 
@@ -582,6 +615,9 @@ void finish_preload()
     gpu_finish_uploads();
     log_line("Texture preload: %u originals, %u replacements, GPU ready after %llu ms", named_count,
              material_count, (unsigned long long)(SDL_GetTicks() - preload_start));
+    if (material_count)
+        log_line("Texture uploads: %llu MiB, %u reduced, %u over budget", (unsigned long long)(upload_bytes >> 20), reduced_count, fallback_count);
+    upload_bytes = reduced_count = fallback_count = 0;
     named_count = material_count = 0;
 }
 
@@ -589,7 +625,7 @@ Gpu_texture* ready_texture(Cpu& c, Texture* texture)
 {
     // Some dynamic surfaces can still be changed through a Direct3D lock.
     upload_original(c, texture);
-    if (texture->replacement && (texture->hd_font || game->options.custom_textures))
+    if (texture->replacement && (texture->hd_ui || game->options.custom_textures))
     {
         if (texture->replacement->file)
             finish_preload();
@@ -868,7 +904,7 @@ Surface* create_target(uint32_t format, uint32_t width, uint32_t height, bool sc
         width = (uint32_t)options.draw_width;
         height = (uint32_t)options.draw_height;
     }
-    surface->gpu = screen ? gpu_screen_create(width, height) : gpu_texture_create(gpu_format(format), width, height, 1, true);
+    surface->gpu = screen ? gpu_screen_create(width, height, device->loading_models.valid()) : gpu_texture_create(gpu_format(format), width, height, 1, true);
     com_wrap(surface, vtable_surface);
     return surface;
 }
@@ -906,15 +942,17 @@ uint32_t d3d_create_device(Cpu& c)
     if (!device->sort_links)
         fatal("Could not reserve the RenderD3D sort links");
     memory_commit(device->sort_links, bytes);
-    device->weapons.start("weapons");
-    device->props.start("props", true);
-    if (game->options.modern_inventory)
-        wheel_prepare(game->options.draw_width, game->options.draw_height);
-    // Join both packs before returning the device. Never decode a material
-    // or switch out a mesh on the first frame of a rotating inventory item.
-    device->weapons.finish_loading();
-    device->props.finish_loading();
-    gpu_finish_uploads();
+    // The front end never needs the 3D packs. Keep the model tables private
+    // to this job until the first scene takes ownership on the game thread.
+    device->loading_models = std::async(std::launch::async | std::launch::deferred, [owner = device]
+    {
+        owner->weapons.start("weapons");
+        owner->props.start("props", true);
+        owner->weapons.finish_loading();
+        owner->props.finish_loading();
+        gpu_finish_uploads(true);
+        log_line("Model packs ready");
+    });
     device->parent = arg(c, 0);
     device->focus_window = arg(c, 3);
     device->behaviour = arg(c, 4);
@@ -996,6 +1034,8 @@ uint32_t device_reset(Cpu& c)
 void survey_log();
 extern uint64_t survey_pictures;
 
+bool pointer_drawn = false;
+
 uint32_t device_present(Cpu& c)
 {
     if (arg(c, 1) || arg(c, 2))
@@ -1012,6 +1052,18 @@ uint32_t device_present(Cpu& c)
         impacts_present();
     if (game->options.modern_animations)
         animations_present();
+    host_mouse_frame(hud_active_frame(), pointer_drawn);
+    int32_t x, y;
+    if (pointer_drawn && host_pointer(x, y))
+    {
+        // Even the 480-line menu measures cursor movement and hit tests in the
+        // 600-line input space. Both read this pair (RenderD3D 0x10018a87).
+        const auto app = c.rd32(0x6a6c5c);
+        const float scale = 600.f / game->options.height;
+        c.wr32(app + 0x7e4, as_bits(x * scale));
+        c.wr32(app + 0x7e8, as_bits(y * scale));
+    }
+    pointer_drawn = false;
     gpu_present(device->back_buffer->target());
     if (device->reload_frames && (!--device->reload_frames || !game->options.custom_textures))
         device->reloading.clear();
@@ -1020,6 +1072,7 @@ uint32_t device_present(Cpu& c)
     if (!custom && game->options.custom_textures && !disabled_textures.empty())
     {
         preload_start = SDL_GetTicks();
+        material_budget = gpu_texture_budget();
         for (auto* texture : disabled_textures)
         {
             if (!texture->replacement || texture->replacement->deferred)
@@ -1651,15 +1704,34 @@ Gpu_draw prepare_draw(Cpu& c, uint32_t fvf, uint32_t primitive)
         std::memcpy(fragment.colour[stage], colour, 16);
         std::memcpy(fragment.alpha[stage], alpha, 16);
         fragment.result[stage][0] = stage_state(stage, 28);
-        bool hd_font = false;
+        bool hd_ui = false;
         const uint32_t guest = state_number(State_kind::texture, stage);
         if (guest)
         {
             Texture* texture = dynamic_cast<Texture*>(com_lookup(guest));
             draw.textures[stage] = ready_texture(c, texture);
-            hd_font = texture->hd_font;
+            hd_ui = texture->hd_ui;
             if (!stage)
             {
+                pointer_drawn |= texture->pointer;
+                if (texture->pointer && host_pointer_outside())
+                    pipeline.colour_write = 0;
+                if (texture->menu_anchor && menu_margin() > 0)
+                {
+                    // The gun smoke uses a separate 4:3 viewport. Move the
+                    // viewport itself to avoid cutting the effect off at its edge.
+                    pointer_drawn |= texture->pointer;
+                if (texture->pointer && host_pointer_outside())
+                    pipeline.colour_write = 0;
+                if (texture->menu_anchor > 0 && viewport[2] == 640)
+                        draw.viewport[0] = game->options.draw_width - draw.viewport[2];
+                    else
+                    {
+                        const float offset = 2.f * texture->menu_anchor * menu_margin() / game->options.width;
+                        for (int row = 0; row < 16; row += 4)
+                            vertex.projection[row] += offset * vertex.projection[row + 3];
+                    }
+                }
                 draw.tessellation = texture->tessellation;
                 draw.grass = texture->grass;
                 draw.stock_cypress = texture->stock_cypress;
@@ -1680,7 +1752,7 @@ Gpu_draw prepare_draw(Cpu& c, uint32_t fvf, uint32_t primitive)
         sampler.minify = stage_state(stage, 17);
         sampler.mip = stage_state(stage, 18);
         sampler.bias = as_float(stage_state(stage, 19));
-        if (hd_font)
+        if (hd_ui)
         {
             sampler.minify = sampler.magnify = sampler.mip = 2;
             sampler.bias = -0.4f;
@@ -1937,7 +2009,7 @@ uint32_t draw_indexed(Cpu& c, uint32_t primitive, uint32_t first, uint32_t verte
         expand_pending(c);
     }
     bool original = false;
-    if (fvf == 0x152 && stride == 36 && primitive >= 4)
+    if (fvf == 0x152 && stride == 36 && primitive >= 4 && !device->loading_models.valid())
     {
         if (game->options.weapon_sling)
             device->weapons.draw_sling(draw, start);
@@ -2135,8 +2207,20 @@ void d3d8_name_texture(Cpu& c, uint32_t guest, const std::string& name)
     {
         preload_start = SDL_GetTicks();
         standby_budget = game->options.custom_textures ? 0 : gpu_standby_budget();
+        material_budget = game->options.custom_textures ? gpu_texture_budget() : UINT64_MAX;
     }
     upload_original(c, texture);
+    // MainMenu's 640 x 480 page holds the red insignia in three tiles on the
+    // left and 47 on the right. The lettering is a separate transparent layer.
+    if (name.starts_with("MainScreen_Logo_01#") || name == "Fonts\\COPRGTB.TTF-12#13")
+        texture->menu_anchor = -1;
+    else if (name == "H2_FX_Screen_01a" || name == "H2_FX_Screen_02a")
+        texture->menu_anchor = 1;
+    else if (name.starts_with("MainMenu_Background_640x480#"))
+    {
+        const auto tile = name.substr(name.find('#') + 1);
+        texture->menu_anchor = tile == "0" || tile == "1" || tile == "15" ? -1 : 1;
+    }
     texture->painted_shadow = texture_is_shadow(name);
     if (texture->painted_shadow)
         gpu_texture_painted_shadow(texture->gpu);
@@ -2147,13 +2231,20 @@ void d3d8_name_texture(Cpu& c, uint32_t guest, const std::string& name)
     texture->grass = image.memory && texture_grass_candidate(name) && texture_is_grass(image.format, image.width, image.height, upload_data(c, image));
     if (game->options.save_textures && image.memory)
         texture_save(name, image.format, image.width, image.height, upload_data(c, image));
+    if (name == "H2_MousePointer_02_Backlight#0" || name == "H2_MousePointer_02_Border#0")
+    {
+        texture->pointer = true;
+        queue_replacement(texture, name, texture_ui(menu_pointer(name.ends_with("Border#0")), pointer_side));
+        texture->hd_ui = true;
+        return;
+    }
     if (game->options.hd_fonts && name.starts_with("Fonts\\") && image.memory && image.width == 128 && image.height == 128)
     {
         auto pixels = font_page(name, upload_data(c, image));
         if (!pixels.empty())
         {
-            queue_replacement(texture, name, texture_font(std::move(pixels)));
-            texture->hd_font = true;
+            queue_replacement(texture, name, texture_ui(std::move(pixels), font_side));
+            texture->hd_ui = true;
             return;
         }
     }
@@ -2203,6 +2294,18 @@ void d3d8_enter_scene(Cpu& c, const std::string& file)
             auto& held = device->reloading;
             held.erase(std::remove_if(held.begin(), held.end(), [](const auto& m) { return !m->source_unchanged(); }), held.end());
         }
+    }
+    // This also covers direct scene loads, saves and briefing turntables.
+    // Join before measuring free memory for the level's texture budget.
+    if (device && device->loading_models.valid() && name != "scenes\\mainmenu.zip")
+    {
+        const auto begin = SDL_GetTicks();
+        if (game->options.modern_inventory)
+            wheel_prepare(game->options.draw_width, game->options.draw_height);
+        gpu_finish_uploads();
+        gpu_finish_world(device->back_buffer->gpu);
+        device->loading_models.get();
+        log_line("World resources ready after %llu ms at first scene", (unsigned long long)(SDL_GetTicks() - begin));
     }
     animations_reset();
     gpu_reset_strips();

@@ -19,6 +19,7 @@ constexpr uint32_t hud_update = 0x534bd0, list_draw = 0x55acf0;
 constexpr uint32_t action_list = 0xc20, menu = 0xd69, input = 0xcb6;
 constexpr uint32_t rows = 0x9a, count = 0x96, selected = 0x26aa, visible_row = 0x26a2, first_row = 0x26a6;
 uint32_t hud = 0;
+bool hud_updated = false;
 // The game queues HUD windows before submitting the scene to the GPU. The
 // most recently presented camera matches what the player is pointing at.
 Camera_view view;
@@ -238,6 +239,7 @@ bool choose(Cpu& c, uint32_t list)
 
 uint32_t update_focus(Cpu& c)
 {
+    hud_updated = true;
     hud = c.r[1];
     const uint32_t result = call_guest(hud_update, {}, true);
     if (game->options.modern_inventory)
@@ -253,6 +255,13 @@ uint32_t draw_list(Cpu& c)
     c.r[1] = list;
     return ret_stdcall(c, call_guest(list_draw, {arg(c, 0), arg(c, 1), arg(c, 2), arg(c, 3)}, true), 4);
 }
+}
+
+bool hud_active_frame()
+{
+    const bool active = hud_updated;
+    hud_updated = false;
+    return active;
 }
 
 void focus_install(Cpu& c)

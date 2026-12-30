@@ -44,7 +44,9 @@ void host_input_signal(Input_kind kind, uint32_t event);
 // Total movement since the start of the run, and whether a button is down.
 void host_mouse_motion(int32_t& x, int32_t& y, int32_t& wheel);
 bool host_mouse_button(uint32_t button);
-// Keeps the pointer inside the window and hidden while the game holds the mouse for itself.
+// The game requests exclusive DirectInput even in menus. The HUD and pointer select the actual mode.
+void host_mouse_frame(bool hud, bool pointer);
 void host_capture_mouse(bool capture);
-// Pointer position in the game's screen coordinates.
-void host_pointer(int32_t& x, int32_t& y);
+bool host_pointer_outside();
+// Pointer position in the game's screen coordinates. True for a free windowed cursor.
+bool host_pointer(int32_t& x, int32_t& y);

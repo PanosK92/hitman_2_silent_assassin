@@ -30,6 +30,7 @@ std::condition_variable message_signal;
 std::deque<Window_message> messages;
 std::atomic<uint8_t> keyboard[256];
 std::atomic<uint8_t> virtual_keys[256];
+std::atomic<bool> absolute_pointer = false, pointer_outside = false;
 std::atomic<int32_t> pointer_x = 0, pointer_y = 0;
 SDL_Window* window = nullptr;
 HKL us_layout = nullptr;
@@ -47,6 +48,11 @@ Input_queue input_queues[2];
 double motion_x = 0, motion_y = 0, motion_wheel = 0;
 std::atomic<uint8_t> mouse_buttons[8];
 std::atomic<bool> capture_wanted = false;
+enum class Mouse_mode { idle, menu, play };
+std::atomic<Mouse_mode> mouse_mode = Mouse_mode::idle;
+bool pointer_free = false, resume_click = false, mouse_key_held = false;
+
+void release_mouse_buttons();
 
 void record_input(Input_kind kind, uint32_t offset, uint32_t data)
 {
@@ -146,6 +152,17 @@ void handle_key(const SDL_KeyboardEvent& event)
         screenshot_key_held = event.down;
         return;
     }
+    if (key.vk == 'M' && (mouse_key_held || (event.down && !event.repeat && !keyboard[key.dik] &&
+        ((event.mod & SDL_KMOD_CTRL) || keyboard[0x1d] || keyboard[0x9d]) && mouse_mode == Mouse_mode::play)))
+    {
+        if (!mouse_key_held)
+        {
+            pointer_free = !pointer_free;
+            release_mouse_buttons();
+        }
+        mouse_key_held = event.down;
+        return;
+    }
     if (key.vk == 'G' || key.vk == 'N')
     {
         bool& held = key.vk == 'G' ? renderer_key_held : noclip_key_held;
@@ -199,6 +216,20 @@ void handle_button(const SDL_MouseButtonEvent& event)
     }
 }
 
+// A release outside a free window may never reach us. Release the corresponding
+// DirectInput buttons and Windows messages together so aim/fire cannot stick.
+void release_mouse_buttons()
+{
+    for (uint8_t i = 0; i < 8; ++i)
+    {
+        if (!mouse_buttons[i])
+            continue;
+        SDL_MouseButtonEvent up{};
+        up.button = i == 1 ? SDL_BUTTON_RIGHT : i == 2 ? SDL_BUTTON_MIDDLE : i + 1;
+        handle_button(up);
+    }
+}
+
 // Window coordinates to the game's own pixels.
 void move_pointer(float x, float y)
 {
@@ -208,6 +239,7 @@ void move_pointer(float x, float y)
     host_picture_rect((uint32_t)std::max(width, 1), (uint32_t)std::max(height, 1), place);
     pointer_x = std::clamp((int32_t)((x - place[0]) * game->options.width / place[2]), 0, game->options.width - 1);
     pointer_y = std::clamp((int32_t)((y - place[1]) * game->options.height / place[3]), 0, game->options.height - 1);
+    absolute_pointer = !SDL_GetWindowRelativeMouseMode(window);
 }
 
 // Chooses the size of the picture and the size the game is told. Ultrawide takes the monitor's own shape when it is one, as in Sega GT Online.
@@ -269,6 +301,10 @@ void open_window()
         width = (int)std::lround(width * scale);
         height = (int)std::lround(height * scale);
     }
+    SDL_SetHint(SDL_HINT_MOUSE_AUTO_CAPTURE, "0");
+    SDL_SetHintWithPriority(SDL_HINT_MOUSE_RELATIVE_SYSTEM_SCALE, "0", SDL_HINT_OVERRIDE);
+    SDL_SetHintWithPriority(SDL_HINT_MOUSE_RELATIVE_SPEED_SCALE, "1", SDL_HINT_OVERRIDE);
+    SDL_SetHintWithPriority(SDL_HINT_MOUSE_RELATIVE_WARP_MOTION, "0", SDL_HINT_OVERRIDE);
     window = SDL_CreateWindow(window_title, width, height, SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_HIDDEN);
     if (!window)
         throw std::runtime_error(SDL_GetError());
@@ -335,10 +371,28 @@ void handle_event(const SDL_Event& event)
         }
         handle_key(event.key);
         break;
+    case SDL_EVENT_WINDOW_MOUSE_LEAVE:
+        pointer_outside = !SDL_GetWindowRelativeMouseMode(window);
+        absolute_pointer = false;
+        if (pointer_outside)
+        {
+            release_mouse_buttons();
+        }
+        break;
+    case SDL_EVENT_WINDOW_MOUSE_ENTER:
+        pointer_outside = false;
+        break;
     case SDL_EVENT_MOUSE_MOTION:
-        record_motion(motion_x, event.motion.xrel, 0);
-        record_motion(motion_y, event.motion.yrel, 4);
-        move_pointer(event.motion.x, event.motion.y);
+        // SDL supplies unaccelerated raw counts in relative mode. Never
+        // derive a turn from the desktop position or the release warp.
+        if ((!event.motion.windowID || (SDL_GetWindowRelativeMouseMode(window) &&
+            (SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS))) && !pointer_free)
+        {
+            record_motion(motion_x, event.motion.xrel, 0);
+            record_motion(motion_y, event.motion.yrel, 4);
+        }
+        if (event.motion.windowID && !SDL_GetWindowRelativeMouseMode(window))
+            move_pointer(event.motion.x, event.motion.y);
         host_post_message(WM_MOUSEMOVE, 0, ((uint32_t)pointer_y << 16) | ((uint32_t)pointer_x & 0xffff));
         break;
     case SDL_EVENT_MOUSE_WHEEL:
@@ -346,6 +400,16 @@ void handle_event(const SDL_Event& event)
         break;
     case SDL_EVENT_MOUSE_BUTTON_DOWN:
     case SDL_EVENT_MOUSE_BUTTON_UP:
+        if (event.button.button == SDL_BUTTON_LEFT && (resume_click || (event.button.down && pointer_free && mouse_mode == Mouse_mode::play)))
+        {
+            resume_click = event.button.down;
+            pointer_free = false;
+            break;
+        }
+        if (pointer_free && mouse_mode == Mouse_mode::play)
+            break;
+        if (event.button.windowID && !SDL_GetWindowRelativeMouseMode(window))
+            move_pointer(event.button.x, event.button.y);
         handle_button(event.button);
         break;
     case SDL_EVENT_WINDOW_FOCUS_GAINED:
@@ -355,6 +419,9 @@ void handle_event(const SDL_Event& event)
         // HM2_KEEP_ACTIVE keeps unattended tests running behind other windows.
         if (SDL_getenv("HM2_KEEP_ACTIVE"))
             break;
+        absolute_pointer = false;
+        release_mouse_buttons();
+        mouse_key_held = resume_click = false;
         wheel_cancel();
         renderer_key_held = noclip_key_held = false;
         screenshot_key_held = false;
@@ -370,7 +437,7 @@ void handle_event(const SDL_Event& event)
 }
 
 // HM2_INPUT plays input into an unattended run: "<seconds> key <scan code in hex>", "<seconds> click", "<seconds> right" or
-// "<seconds> move <x> <y>" by that much, separated by semicolons. A key or button is held for a tenth of a second.
+// "<seconds> point <x> <y>" in window coordinates or "move <x> <y>" by that much, separated by semicolons. A key or button is held for a tenth of a second.
 struct Scripted_input
 {
     uint64_t at;
@@ -389,6 +456,14 @@ std::vector<Scripted_input> scripted_inputs()
         words >> seconds >> what;
         const uint64_t at = (uint64_t)(seconds * 1000);
         SDL_Event event = {};
+        if (what == "point")
+        {
+            event.type = SDL_EVENT_MOUSE_MOTION;
+            event.motion.windowID = SDL_GetWindowID(window);
+            words >> event.motion.x >> event.motion.y;
+            result.push_back({at, event});
+            continue;
+        }
         if (what == "move")
         {
             event.type = SDL_EVENT_MOUSE_MOTION;
@@ -478,10 +553,16 @@ bool host_virtual_key_down(uint32_t virtual_key)
     return virtual_key < 256 && virtual_keys[virtual_key] != 0;
 }
 
-void host_pointer(int32_t& x, int32_t& y)
+bool host_pointer_outside()
+{
+    return pointer_outside;
+}
+
+bool host_pointer(int32_t& x, int32_t& y)
 {
     x = pointer_x;
     y = pointer_y;
+    return absolute_pointer;
 }
 
 uint64_t host_input_end(Input_kind kind)
@@ -520,6 +601,16 @@ bool host_mouse_button(uint32_t button)
     return button < 8 && mouse_buttons[button] != 0;
 }
 
+void host_mouse_frame(bool hud, bool pointer)
+{
+    const auto mode = pointer ? Mouse_mode::menu : hud ? Mouse_mode::play : Mouse_mode::idle;
+    if (mode != mouse_mode)
+    {
+        log_line("Mouse context: %s", pointer ? "menu" : hud ? "play" : "idle");
+        mouse_mode = mode;
+    }
+}
+
 void host_capture_mouse(bool capture)
 {
     capture_wanted = capture;
@@ -537,6 +628,10 @@ int host_run()
     std::thread game_thread(game_thread_main);
     uint64_t close_requested = 0, watched = 0;
     const bool watch = SDL_getenv("HM2_WATCH") != nullptr, unattended = SDL_getenv("HM2_UNATTENDED") != nullptr;
+    // The guest supplies the only visible cursor inside the client area.
+    // SDL restores the system arrow when it leaves the window.
+    if (!unattended)
+        SDL_HideCursor();
     const std::vector<Scripted_input> script = scripted_inputs();
     size_t scripted = 0;
     while (!game->quit)
@@ -560,8 +655,22 @@ int host_run()
         }
         gpu_show();
         watch_settings();
-        // An unattended run never takes the player's pointer.
-        const bool capture = capture_wanted && !unattended && (SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS);
+        const auto mode = mouse_mode.load();
+        if (mode == Mouse_mode::menu)
+            pointer_free = false;
+        const bool focused = (SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS) != 0;
+        const bool capture = mode == Mouse_mode::play && capture_wanted && !pointer_free && focused && !unattended;
+        if (capture)
+        {
+            absolute_pointer = false;
+            pointer_outside = false;
+        }
+        if (!unattended)
+        {
+            const bool show = !focused || mode == Mouse_mode::idle || pointer_free;
+            if (show != SDL_CursorVisible())
+                show ? SDL_ShowCursor() : SDL_HideCursor();
+        }
         if (capture != SDL_GetWindowRelativeMouseMode(window))
         {
             const bool changed = SDL_SetWindowRelativeMouseMode(window, capture);
