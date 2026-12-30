@@ -142,6 +142,7 @@ bool gpu_toggle_renderer();
 // Another level: its shadows follow its own light.
 void gpu_reset_strips();
 void gpu_enter_level(const char* scene);
+void gpu_inventory_menu();
 // The way the light of the real-time shadows travels in the world; false without them.
 bool gpu_shadow_light(float* direction);
 Gpu_texture* gpu_texture_create(Gpu_format format, uint32_t width, uint32_t height, uint32_t levels, bool target);

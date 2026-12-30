@@ -97,6 +97,7 @@ int play(int argc, char** argv)
     game->options.save_textures = std::getenv("HM2_SAVE_TEXTURES") != nullptr;
     game->options.gamma = std::stof(settings["gamma"]);
     game->options.field_of_view = std::stof(settings["field_of_view"]);
+    game->options.mouse_speed = std::stof(settings["mouse_speed"]);
     game->options.camera_distance = std::stof(settings["camera_distance"]);
     game->options.frame_limit = std::stoi(settings["frame_limit"]);
     for (int i = 2; i < argc; ++i)

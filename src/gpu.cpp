@@ -467,7 +467,7 @@ const Shadow_light& active_light()
     return game->options.shadows ? cascade_light : shadow_light;
 }
 uint32_t scene_generation = 0;
-bool briefing_scene = false;
+bool briefing_scene = false, loadout = false;
 SDL_GPUTexture* blue_noise = nullptr;
 SDL_GPUTexture* occluders = nullptr;
 std::map<SDL_GPUTextureFormat, SDL_GPUGraphicsPipeline*> present_pipelines;
@@ -2270,7 +2270,10 @@ void begin_picture(Gpu_texture* screen, bool cleared)
     if (screen->begun || !screen->page)
         return;
     screen->begun = true;
-    screen->paged = !screen->had_world && (screen->paged || cleared);
+    // The loadout combines 2D panels and several depth-writing mesh passes.
+    // Keep their depth clear and draws on the same full-resolution target.
+    // Otherwise the screen flips between the UI and the scaled world every frame.
+    screen->paged = loadout || (!screen->had_world && (screen->paged || cleared));
 }
 
 // Whether the target only takes away light. Such a draw must not pass 1, or it would add some.
@@ -2288,6 +2291,20 @@ void route_draw(Command& command, const Gpu_vertex& vertex, uint32_t vertex_coun
     // The briefing turntable is often the first and only depth-writing object.
     // Keep it on the interface camera so route_surface cannot replace its studio
     // material with mission lighting, fog, temporal jitter or another tone map.
+    const bool turntable = loadout && draw.pipeline.depth_test && draw.pipeline.depth_function != 8 && draw.vertex.projection[11] != 0;
+    if (turntable)
+    {
+        // Fit the rotating assembly between the list and the buttons. Adjust
+        // all sections, including the original rounds, around one pivot.
+        const float aspect = draw.viewport[2] / std::max(1.f, draw.viewport[3]);
+        const float scale = std::min(0.66f, 1.05f / aspect);
+        float* projection = draw.vertex.projection;
+        for (int i = 0; i < 16; i += 4)
+        {
+            projection[i] = scale * projection[i] + (0.38f - 0.30f * scale) * projection[i + 3];
+            projection[i + 1] = scale * projection[i + 1] + (0.26f * aspect * scale - 0.06f) * projection[i + 3];
+        }
+    }
     const bool preview = briefing_scene && draw.replacement_weapon;
     if (preview)
     {
@@ -2299,7 +2316,7 @@ void route_draw(Command& command, const Gpu_vertex& vertex, uint32_t vertex_coun
     }
     if (screen->paged)
     {
-        if (!preview && draw.pipeline.depth_test && draw.pipeline.depth_write && draw.fragment.test[2])
+        if (!loadout && !preview && draw.pipeline.depth_test && draw.pipeline.depth_write && draw.fragment.test[2])
             screen->world = true;
         draw.target = screen->page;
         return;
@@ -2321,7 +2338,7 @@ void route_draw(Command& command, const Gpu_vertex& vertex, uint32_t vertex_coun
             draw.vertex.projection[9] -= 2 * upscaler.jitter[1] / upscaler.height;
         }
     }
-    if (!preview && screen->deferred && !screen->resolved)
+    if (!preview && !turntable && screen->deferred && !screen->resolved)
         route_surface(command, *screen->deferred, screen->scene ? screen->scene : screen, vertex, vertex_count);
     if (!screen->scene)
         return;
@@ -4150,8 +4167,15 @@ void gpu_reset_strips()
     }
 }
 
+void gpu_inventory_menu()
+{
+    // The same archive also opens over live gameplay.
+    loadout = briefing_scene;
+}
+
 void gpu_enter_level(const char* scene)
 {
+    loadout = false;
     // InventoryMenu.zip is shared with the in-game inventory and leaves the enclosing scene intact.
     briefing_scene = std::string_view(scene).ends_with("_briefing.zip") || std::strcmp(scene, "scenes\\mainmenu.zip") == 0;
     const bool snow = std::strstr(scene, "scenes\\c2-") || std::strstr(scene, "scenes\\c3-");

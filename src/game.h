@@ -78,6 +78,7 @@ struct Options
     bool persistent_hit_decals = false;
     float gamma = 1; // the original's correction: display values to the power of one over this
     float field_of_view = 90;
+    float mouse_speed = 0.8f;
     float camera_distance = original_camera_distance;
     int frame_limit = 0; // pictures a second at most, 0 for no limit
     Ini_entries game_entries; // the options the game itself reads, from hitman2.ini

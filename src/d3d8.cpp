@@ -1056,10 +1056,11 @@ uint32_t device_present(Cpu& c)
     int32_t x, y;
     if (pointer_drawn && host_pointer(x, y))
     {
-        // Even the 480-line menu measures cursor movement and hit tests in the
-        // 600-line input space. Both read this pair (RenderD3D 0x10018a87).
+        // The guest scales pointer movement by MouseSpeed even in menus.
+        // Undo that gain only for absolute client positions. Relative gameplay
+        // input still reaches the original camera at the selected sensitivity.
         const auto app = c.rd32(0x6a6c5c);
-        const float scale = 600.f / game->options.height;
+        const float scale = 1.f / std::max(.1f, game->options.mouse_speed);
         c.wr32(app + 0x7e4, as_bits(x * scale));
         c.wr32(app + 0x7e8, as_bits(y * scale));
     }
@@ -1720,10 +1721,7 @@ Gpu_draw prepare_draw(Cpu& c, uint32_t fvf, uint32_t primitive)
                 {
                     // The gun smoke uses a separate 4:3 viewport. Move the
                     // viewport itself to avoid cutting the effect off at its edge.
-                    pointer_drawn |= texture->pointer;
-                if (texture->pointer && host_pointer_outside())
-                    pipeline.colour_write = 0;
-                if (texture->menu_anchor > 0 && viewport[2] == 640)
+                    if (texture->menu_anchor > 0 && viewport[2] == 640)
                         draw.viewport[0] = game->options.draw_width - draw.viewport[2];
                     else
                     {
@@ -2281,6 +2279,8 @@ void d3d8_enter_scene(Cpu& c, const std::string& file)
         if (name.ends_with(".3"))
             device->reloading.clear();
     }
+    if (name == "scenes\\inventorymenu.zip")
+        gpu_inventory_menu();
     // The menus inside a level open files of their own and keep the level's size.
     if (name.rfind("scenes\\", 0) != 0 || name.size() < 4 || name.compare(name.size() - 4, 4, ".zip") != 0 || name.find("levelmenu") != std::string::npos || name.find("inventorymenu") != std::string::npos || name.find("alwaysgfx") != std::string::npos || name.find("errormessages") != std::string::npos)
         return;
@@ -2338,8 +2338,8 @@ void d3d8_enter_scene(Cpu& c, const std::string& file)
     // The size and its middle, as the game sets them itself (0x00416067-0x00416092).
     c.wr32(application + 0x64, (uint32_t)width);
     c.wr32(application + 0x68, (uint32_t)height);
-    c.wr32(application + 0x7e4, as_bits((float)(width / 2)));
-    c.wr32(application + 0x7e8, as_bits((float)(height / 2)));
+    c.wr32(application + 0x7e4, as_bits(width * .5f / options.mouse_speed));
+    c.wr32(application + 0x7e8, as_bits(height * .5f / options.mouse_speed));
     // The renderer's copies: what it draws with (0x100128c0) and what a device reset would ask for.
     for (const uint32_t at : {0x85u, 0x136au})
     {
