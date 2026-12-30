@@ -1,0 +1,50 @@
+# Runtime libraries and notices are included in the executable. The SDK cache is build-only.
+set(hm2_sdk "${CMAKE_CURRENT_SOURCE_DIR}/.local/upscaling")
+function(hm2_vendor vendor file digest)
+    set(path "${hm2_sdk}/${vendor}/${file}")
+    if(EXISTS "${path}")
+        file(SHA256 "${path}" found)
+        if(found STREQUAL digest)
+            return()
+        endif()
+    endif()
+    get_filename_component(folder "${path}" DIRECTORY)
+    file(MAKE_DIRECTORY "${folder}")
+    file(DOWNLOAD "https://raw.githubusercontent.com/${${vendor}_source}/${file}" "${path}"
+         EXPECTED_HASH "SHA256=${digest}" TLS_VERIFY ON)
+endfunction()
+
+set(dlss_source "NVIDIA/DLSS/v310.9.16")
+hm2_vendor(dlss "include/nvsdk_ngx.h" "dc38e7467cf415379c9d12ae1b6e4a494c453ed92720fb53e92aecb523e7b848")
+hm2_vendor(dlss "include/nvsdk_ngx_defs.h" "ea23f33497cd274860d1c25a97644fce807dcb0037c594547203343103fad03e")
+hm2_vendor(dlss "include/nvsdk_ngx_params.h" "943bc8cc5cdae03b6303016fbad3183636f2335ae27a2d18776798c3b4efabbc")
+hm2_vendor(dlss "include/nvsdk_ngx_helpers.h" "5bcbadfe7478b802cf6d3aca4dc5ddd7d0889b99726e69c63f9e9bd555f44471")
+hm2_vendor(dlss "include/nvsdk_ngx_helpers_d3d.h" "ec75224f36ed6580baaf250fa83620405ad81a1d98c2c436654a0c9cf6a6b8ba")
+hm2_vendor(dlss "lib/Windows_x86_64/rel/nvngx_dlss.dll" "d00b5b0ab29c3ca101b70c3a5ecb3a01b7ef33766a3383a28a18623083e6123e")
+hm2_vendor(dlss "LICENSE.txt" "d4216e39ebef5f9b50a6712ebb37beeb5379862a67733a9999c651f21592aaf0")
+hm2_vendor(dlss "include/nvsdk_ngx_helpers_cuda.h" "f2851a76107bdf4fbcb7b261f3c35573c312d8ecb4bc18fb02d9e2cec7705042")
+hm2_vendor(dlss "lib/Windows_x86_64/x64/nvsdk_ngx_s.lib" "7b9a5239c1145af5f645ab472aa066f9ea79db36ac819562312aae69d65f3765")
+hm2_vendor(dlss "lib/Windows_x86_64/x64/nvsdk_ngx_s_dbg.lib" "d4beb60cfd83468ea1f58ac885c3e826011a1199e358ba159e7fa0604ace290e")
+
+set(xess_source "intel/xess/v3.0.2")
+hm2_vendor(xess "inc/xess/xess.h" "98dc435f5aed252d83a161fc1f86223f20c67eb863214fe3b5cb215a3f6e3319")
+hm2_vendor(xess "inc/xess/xess_d3d12.h" "a582a60c3e39ee6fd6aa4871e23082cfb5ec510f98a19fc04acf7a7edb2f6b6c")
+hm2_vendor(xess "bin/libxess.dll" "251659dd84a3e84de67c886a4186e01f3eca49b00641906fe38bb6b807e5d5b7")
+hm2_vendor(xess "LICENSE.txt" "784be42c39a4a4d03cf85d88e15e59d75828fca773ce45b8dbfffbd7eaf208df")
+
+set(fsr_source "GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/v2.4.0")
+hm2_vendor(fsr "Kits/FidelityFX/api/include/ffx_api.h" "4d9dcf243ef5efbf03340a02f16b51a22053243a22e8a9a0b3ce91c26982b4bf")
+hm2_vendor(fsr "Kits/FidelityFX/api/include/ffx_api_types.h" "53f07c113a9ba493f297656e4481b6539aed0afc9f3cc8da682aa477d270c46c")
+hm2_vendor(fsr "Kits/FidelityFX/api/include/dx12/ffx_api_dx12.h" "c9afbc3c4c673723e9e5369a666f0ff54560543b5a93537f8ff453bf1c3bf530")
+hm2_vendor(fsr "Kits/FidelityFX/upscalers/include/ffx_upscale.h" "13091e7fe5fd9c82b1fb7c044b9f08f664d9653f599d2ea500738709236fca4d")
+hm2_vendor(fsr "docs/license.md" "410f9c138e766e846acf2dc93db768198def0293a017d7e3296815b451688dbe")
+hm2_vendor(fsr "Kits/FidelityFX/signedbin/amd_fidelityfx_upscaler_dx12.dll" "aad4fccccb29084a655f9a4f9f613bd22c8c03fb4a0f8840148cc6543b4ccace")
+
+
+set(hm2_fsr "${hm2_sdk}/fsr/Kits/FidelityFX")
+target_include_directories(hitman_2_silent_assassin SYSTEM PRIVATE "${hm2_sdk}/dlss/include"
+    "${hm2_sdk}/xess/inc" "${hm2_fsr}/api/include" "${hm2_fsr}/upscalers/include")
+target_link_libraries(hitman_2_silent_assassin PRIVATE optimized "${hm2_sdk}/dlss/lib/Windows_x86_64/x64/nvsdk_ngx_s.lib"
+    debug "${hm2_sdk}/dlss/lib/Windows_x86_64/x64/nvsdk_ngx_s_dbg.lib")
+configure_file("${CMAKE_CURRENT_SOURCE_DIR}/resources/upscaling.rc.in" "${CMAKE_CURRENT_BINARY_DIR}/upscaling.rc" @ONLY)
+target_sources(hitman_2_silent_assassin PRIVATE src/upscaling.cpp "${CMAKE_CURRENT_BINARY_DIR}/upscaling.rc")

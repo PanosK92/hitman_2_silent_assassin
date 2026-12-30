@@ -1,0 +1,13 @@
+#ifdef HM2_PUBLIC_ART
+1 ICON "public/app.ico"
+2 RCDATA "public/app.png"
+5 RCDATA "public/launcher.png"
+#else
+1 ICON "app.ico"
+2 RCDATA "app.png"
+5 RCDATA "launcher.png"
+#endif
+6 RCDATA "miniz_license.txt"
+7 RCDATA "meshoptimizer_license.txt"
+3 RCDATA "../src/shaders/cortao/occluder_lut_24x24x16_16_rays.bin"
+4 RCDATA "../src/shaders/cortao/blue_noise_128x128_rg.bin"

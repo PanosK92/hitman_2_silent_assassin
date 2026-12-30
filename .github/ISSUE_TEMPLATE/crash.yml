@@ -1,0 +1,33 @@
+name: Crash report
+description: Tell me what happened in Hitman 2 and attach a report if you have one.
+title: "[Crash] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping me track this down. If the crash window is still open, choose **Open crash folder**. Otherwise look in `crashdumps` beside the game. Match the date and time to the crash.
+  - type: input
+    id: version
+    attributes:
+      label: Game version
+      description: Check the launcher or the text report. Enter "unknown" if you can't find it.
+      placeholder: v1.0
+  - type: textarea
+    id: steps
+    attributes:
+      label: What were you doing when it crashed?
+      description: Include the mission, where you were and what you did immediately beforehand. Does it happen every time?
+      placeholder: In Anathema, I walked through the villa gate and opened the inventory.
+    validations:
+      required: true
+  - type: textarea
+    id: setup
+    attributes:
+      label: PC and settings
+      description: If you know them, include your Windows version, graphics card, renderer, mods and any settings you changed.
+  - type: textarea
+    id: reports
+    attributes:
+      label: Optional crash files
+      description: |
+        Issues are public. Read the .txt report first. A .dmp file may include personal information from memory. If comfortable sharing both, put the matching .txt and .dmp files in one ZIP and drag it below. A text report alone is fine. Never upload game files, saves or the entire cache.

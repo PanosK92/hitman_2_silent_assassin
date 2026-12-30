@@ -1,0 +1,7 @@
+// Optional providers are unpacked from the executable only when selected.
+101 RCDATA "@hm2_sdk@/dlss/lib/Windows_x86_64/rel/nvngx_dlss.dll"
+102 RCDATA "@hm2_sdk@/dlss/LICENSE.txt"
+103 RCDATA "@hm2_sdk@/xess/bin/libxess.dll"
+104 RCDATA "@hm2_sdk@/xess/LICENSE.txt"
+105 RCDATA "@hm2_fsr@/signedbin/amd_fidelityfx_upscaler_dx12.dll"
+106 RCDATA "@hm2_sdk@/fsr/docs/license.md"
