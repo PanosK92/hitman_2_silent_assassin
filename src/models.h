@@ -16,7 +16,8 @@ public:
     void start(const char* folder, bool cutout = false);
     void finish_loading();
     void release();
-    bool draw(const Gpu_draw& source, uint32_t count, const void* vertices, bool& original) const;
+    bool replaces_group(const Cpu& c, uint32_t offset) const;
+    bool draw(const Gpu_draw& source, uint32_t count, const void* vertices, bool& original, bool first_strip = true) const;
     void draw_sling(const Gpu_draw& source, uint32_t start) const;
     void remember_stock(Gpu_geometry geometry, const void* vertices, Gpu_texture* texture, std::shared_ptr<int>& lifetime);
 
@@ -44,6 +45,7 @@ private:
         float radius = 0;
         std::vector<Level> levels;
         void optimize(bool simplify);
+        void bind(Gpu_draw& draw, bool weapon) const;
         const Level& level(const Gpu_draw& draw) const;
     };
     struct Section
@@ -51,6 +53,9 @@ private:
         const Mesh* mesh;
         bool emit;
     };
+    const Section* lookup(uint32_t count, const void* vertices) const;
+    const Mesh* group(const Cpu& c, uint32_t offset) const;
+    bool enabled(const Mesh& mesh) const;
     struct Stock
     {
         std::weak_ptr<int> lifetime;

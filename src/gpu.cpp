@@ -2739,13 +2739,7 @@ void route_draw(Command& command, const Gpu_vertex& vertex, uint32_t vertex_coun
     }
     const bool preview = briefing_scene && draw.replacement_weapon;
     if (preview)
-    {
         draw.fragment.fog[3] = 0;
-        // The original mesh supplied baked vertex colours. The replacement
-        // has white vertices, so MODULATE2X would double its atlas in classic mode.
-        if (!game->options.advanced_renderer && !draw.vertex.lighting.use[0] && draw.fragment.colour[0][0] == 5)
-            draw.fragment.colour[0][0] = 4;
-    }
     if (screen->paged)
     {
         if (!loadout && !preview && draw.pipeline.depth_test && draw.pipeline.depth_write && draw.fragment.test[2])
@@ -3939,13 +3933,15 @@ void gpu_texture_upload(Gpu_texture* texture, uint32_t level, uint32_t width, ui
         flush();
     if (texture->format == Gpu_format::bgra8 && width && height && width <= 16 && height <= 16 && data.size() >= width * height * 4)
     {
-        uint32_t rgb[3] = {};
+        // Packed materials store metalness in alpha. Forcing opacity here
+        // would remove the entire diffuse bounce on uncompressed overrides.
+        uint32_t bgra[4] = {};
         for (uint32_t i = 0; i < width * height; ++i)
-            for (int j = 0; j < 3; ++j)
-                rgb[j] += data[i * 4 + j];
-        texture->average = 0xff000000;
-        for (int j = 0; j < 3; ++j)
-            texture->average |= (rgb[j] / (width * height)) << (8 * j);
+            for (int j = 0; j < 4; ++j)
+                bgra[j] += data[i * 4 + j];
+        texture->average = 0;
+        for (int j = 0; j < 4; ++j)
+            texture->average |= (bgra[j] / (width * height)) << (8 * j);
     }
     // The 1x1 mip is a constant block. Read the endpoints of our compressor's
     // mode 6/5 BC7 or two BC4 channels without decompressing the full texture.
@@ -4510,10 +4506,12 @@ static void submit(const Gpu_draw& draw, std::span<const Gpu_vertex> vertices, s
         trace.mesh = mesh;
         trace.cached = cached;
         std::copy_n(draw.vertex.world_view, 16, trace.view);
-        if (const auto* lamps = vertex_lamps(address, vertices.front()))
-            trace.scene->add_lamps(trace.view, *lamps);
+        if (const auto* lamps = vertex_lamps(address, vertices.front(), trace.view, command.draw.deferred->camera))
+            trace.scene->add_lamps(*lamps);
         const Gpu_texture* t = draw.textures[0];
-        const Gpu_texture* values = t ? (t->properties ? t->properties : t->material) : nullptr;
+        const Gpu_texture* values = t ? t->properties : nullptr;
+        if (!values && t && t->material && t->material->format == Gpu_format::bgra8)
+            values = t->material;
         trace.colour = t ? t->average : 0xff888888;
         trace.properties = values ? values->average : 204;
         trace.vertex = uint32_t(first_vertex);

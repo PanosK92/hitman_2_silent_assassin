@@ -19,6 +19,7 @@ struct Lit_batch
 {
     float position[3];
     uint32_t diffuse;
+    bool world = false;
     std::vector<Lamp> lamps;
 };
 std::map<uint32_t, Lit_batch> batches;
@@ -331,6 +332,7 @@ void light_vertices(Cpu& c, uint32_t dst, uint32_t src, uint32_t count, uint32_t
             {
                 batch = &batches.try_emplace(batches.end(), dst)->second;
                 batch->lamps.clear();
+                batch->world = false;
                 std::memcpy(batch->position, c.host(src), 12);
             }
             Lamp lamp;
@@ -446,12 +448,28 @@ void light_vertices(Cpu& c, uint32_t dst, uint32_t src, uint32_t count, uint32_t
 }
 }
 
-const std::vector<Lamp>* vertex_lamps(uint32_t address, const Gpu_vertex& first)
+const std::vector<Lamp>* vertex_lamps(uint32_t address, const Gpu_vertex& first, const float* view, const Camera_view& camera)
 {
     auto it = batches.find(address);
-    if (it == batches.end() || it->second.diffuse != first.diffuse || std::memcmp(it->second.position, first.position, 12))
+    if (it == batches.end() || !camera.known || it->second.diffuse != first.diffuse || std::memcmp(it->second.position, first.position, 12))
         return nullptr;
-    return &it->second.lamps;
+    auto& batch = it->second;
+    // A door can keep the same lit vertices as it swings. Reapplying its
+    // new transform each frame would swing a copy of the room light too.
+    if (!batch.world)
+    {
+        for (auto& lamp : batch.lamps)
+        {
+            float p[3];
+            const auto& v = lamp.centre;
+            for (int i = 0; i < 3; ++i)
+                p[i] = v[0] * view[i] + v[1] * view[i+4] + v[2] * view[i+8] + view[i+12];
+            for (int i = 0; i < 3; ++i)
+                lamp.centre[i] = camera.position[i] + p[0] * camera.axes[0][i] + p[1] * camera.axes[1][i] + p[2] * camera.axes[2][i];
+        }
+        batch.world = true;
+    }
+    return &batch.lamps;
 }
 
 // A lock can leave a room's earlier vertices intact. Match them above until

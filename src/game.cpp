@@ -564,7 +564,7 @@ void game_thread_main()
             carry_install(c);
         if (game->options.dismemberment)
             injury_install(c);
-        sling_install(c); // All weapons also uses the holster hook, live.
+        sling_install(c, page_table); // All weapons also uses the holster hook, live.
         if (game->options.modern_animations)
             animations_install(c);
         if (game->options.persistent_hit_decals || game->options.dismemberment)

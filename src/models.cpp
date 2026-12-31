@@ -392,27 +392,80 @@ void Model_pack::remember_stock(Gpu_geometry geometry, const void* vertices, Gpu
     copy.indices.assign(geometry.indices.begin(), geometry.indices.end());
 }
 
-bool Model_pack::draw(const Gpu_draw& source, uint32_t count, const void* vertices, bool& original) const
+const Model_pack::Section* Model_pack::lookup(uint32_t count, const void* vertices) const
 {
     if (count >= counts.size() || !counts[count])
+        return nullptr;
+    const auto found = sections.find(signature(vertices, count, masked));
+    return found == sections.end() ? nullptr : &found->second;
+}
+
+bool Model_pack::enabled(const Mesh& mesh) const
+{
+    if (!mesh.sheet->atlas)
         return false;
-    auto found = sections.find(signature(vertices, count, masked));
-    if (found == sections.end())
-        return false;
-    const auto& [mesh, emit] = found->second;
     // Only the restored items explicitly selected at launch bypass the
     // weapon switch. The hospital still needs the actual scalpel.
-    const bool enabled = masked ? game->options.remaster_props :
-                         mesh->syringe ? gear_syringe() : mesh->rosary || game->options.remastered_weapons;
-    const Sheet& sheet = *mesh->sheet;
-    if (!enabled || !sheet.atlas)
+    return masked ? game->options.remaster_props :
+           mesh.syringe ? gear_syringe() : mesh.rosary || game->options.remastered_weapons;
+}
+
+// RenderD3D 0x1001bd10 resolves PRM offsets against the current scene.
+// Every rigid section in a group, including the head, identifies its mesh.
+const Model_pack::Mesh* Model_pack::group(const Cpu& c, uint32_t offset) const
+{
+    if (!offset)
+        return nullptr;
+    const uint32_t system = c.rd32(c.rd32(0x10042168));
+    const uint32_t data = c.rd32(c.rd32(system + 0x18a0) + 0x20), part = data + offset;
+    if (!data || c.rd16(part + 2))
+        return nullptr;
+    const Section* section = lookup(c.rd16(part + 0x16), c.host(data + c.rd32(part + 0x1c)));
+    return section ? section->mesh : nullptr;
+}
+
+bool Model_pack::replaces_group(const Cpu& c, uint32_t offset) const
+{
+    const Mesh* mesh = group(c, offset);
+    return mesh && enabled(*mesh);
+}
+
+void Model_pack::Mesh::bind(Gpu_draw& draw, bool weapon) const
+{
+    draw.replacement_weapon = weapon;
+    draw.textures[0] = sheet->atlas;
+    draw.samplers[0].address_u = draw.samplers[0].address_v = 3;
+    draw.samplers[0].mip = 2;
+    if (!weapon)
+        return;
+    if (game->options.advanced_renderer)
+    {
+        // World draws replace these flags in route_surface. The inventory
+        // turntable is forward rendered after scene lighting has finished.
+        draw.fragment.scene[1] = 1 | 16 | (sheet->separate_properties ? 4 : 0);
+    }
+    else if ((rosary || !draw.vertex.lighting.use[0]) && draw.fragment.colour[0][0] == 5)
+    {
+        // MODULATE2X compensates for baked shading on the stock vertices.
+        // Our unlit vertices are white, so use MODULATE for the atlas.
+        draw.fragment.colour[0][0] = 4;
+    }
+}
+
+bool Model_pack::draw(const Gpu_draw& source, uint32_t count, const void* vertices, bool& original, bool first_strip) const
+{
+    const Section* section = lookup(count, vertices);
+    if (!section)
+        return false;
+    const auto& [mesh, emit] = *section;
+    if (!enabled(*mesh))
     {
         original = true;
         return false;
     }
     // Reflected highlight passes on the original surface use the same geometry.
     // PBR replaces those too.
-    if (emit && (masked || !source.pipeline.blend))
+    if (emit && first_strip && (masked || !source.pipeline.blend))
     {
         if (mesh->detail)
         {
@@ -421,10 +474,7 @@ bool Model_pack::draw(const Gpu_draw& source, uint32_t count, const void* vertic
                 return true;
         }
         Gpu_draw draw = source;
-        draw.replacement_weapon = !masked;
-        draw.textures[0] = sheet.atlas;
-        draw.samplers[0].address_u = draw.samplers[0].address_v = 3;
-        draw.samplers[0].mip = 2;
+        mesh->bind(draw, !masked);
         if (masked)
             draw.pipeline.cull = 1;
         if (masked && !mesh->opaque)
@@ -437,18 +487,10 @@ bool Model_pack::draw(const Gpu_draw& source, uint32_t count, const void* vertic
             draw.fragment.alpha[0][0] = 2; // select texture alpha
             draw.fragment.alpha[0][1] = 2;
         }
-        else if (!masked && game->options.advanced_renderer)
-        {
-            // World draws replace these flags in route_surface. The inventory
-            // turntable is forward rendered after scene lighting has finished.
-            draw.fragment.scene[1] = 1 | 16 | (sheet.separate_properties ? 4 : 0);
-        }
         draw.tessellation = -1;
         draw.grass = false;
         draw.stock_cypress = false;
         draw.thin_leaves = masked && !mesh->opaque && source.stock_cypress;
-        if (mesh->rosary && !game->options.advanced_renderer && draw.fragment.colour[0][0] == 5)
-            draw.fragment.colour[0][0] = 4; // The beads have no baked shading to compensate for MODULATE2X.
         if (mesh->rosary && mesh->name == "rosary_strand")
         {
             // 0x503cca scales the 22 cm wire along local Z. Let the beads pass

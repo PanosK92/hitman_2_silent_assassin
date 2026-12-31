@@ -2119,7 +2119,12 @@ uint32_t draw_indexed(Cpu& c, uint32_t primitive, uint32_t first, uint32_t verte
     {
         if (game->options.weapon_sling)
             device->weapons.draw_sling(draw, start);
-        if (device->weapons.draw(draw, vertex_count, c.host(start), original) ||
+        // RenderD3D can issue several strips for one section. Only the first
+        // emits the whole replacement. The others still consume the stock draw.
+        const uint32_t sp = c.r[4], caller = c.rd32(sp);
+        const bool first_strip = caller == 0x1000907d ? c.r[6] == 0 :
+                                 caller != 0x10008c52 || c.rd32(sp + 0x34) == c.rd32(sp + 0x38);
+        if (device->weapons.draw(draw, vertex_count, c.host(start), original, first_strip) ||
             (!original && device->props.draw(draw, vertex_count, c.host(start), original)))
             return S_OK;
         if (original && game->options.custom_textures)
@@ -2589,6 +2594,13 @@ uint32_t page_1001b000(Cpu& c, uint32_t pc);
 
 uint32_t render_sort_links(Cpu& c, uint32_t pc)
 {
+    // Both lists drop parts such as the MP5 magazine at a distance.
+    // Keep every part of a replacement. It selects its own LOD on screen.
+    const auto remastered = [&](uint32_t object)
+    {
+        return game->options.remastered_weapons && !device->loading_models.valid() && c.rd8(c.r[0] + 0x20) &&
+               device->weapons.replaces_group(c, c.rd32(object + 0x40));
+    };
     uint32_t render_object;
     switch (pc)
     {
@@ -2598,9 +2610,20 @@ uint32_t render_sort_links(Cpu& c, uint32_t pc)
             break;
         case 0x1001bce3: // ordinary list, after material lookup
             render_object = c.r[3];
+            if (remastered(c.r[6]))
+            {
+                c.r[1] &= 0xffffff00u; // use LOD 0 in CL, leaving the object's LOD intact
+                pc = 0x1001bce6;
+            }
             break;
         case 0x1001be17: // indexed list, after material lookup
             render_object = c.r[6];
+            if (remastered(c.r[3]))
+            {
+                c.r[1] = c.rd32(c.r[0] + 0x38);
+                c.r[2] = 0; // index of the full-detail section list
+                pc = 0x1001be1e;
+            }
             break;
         default:
             return page_1001b000(c, pc);
@@ -3036,6 +3059,12 @@ uint32_t render_billboards(Cpu& c, uint32_t pc)
 
 uint32_t render_quad_indices(Cpu& c, uint32_t pc)
 {
+    // The resident strip table at [ebx+0x34] was built for the original
+    // LOD. Feed full-detail weapon sections through the game's dynamic
+    // path at 0x1000960d, which reads strips from the PRM itself.
+    if (pc == 0x100091ee && c.r[3] && c.rd32(c.r[3] + 0x34) && game->options.remastered_weapons &&
+        !device->loading_models.valid() && device->weapons.replaces_group(c, c.r[7] - c.rd32(c.r[4] + 0x24)))
+        c.r[3] = 0;
     if (pc != 0x10009f31 || c.r[0] || c.r[6] < 12 || c.r[6] > 2048 * 6 || c.r[6] % 6)
         return page_10009000(c, pc);
     const uint32_t sp = c.r[4], buffer = c.r[7], dst = c.rd32(sp + 0x14);

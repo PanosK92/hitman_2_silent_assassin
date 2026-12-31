@@ -4,13 +4,13 @@
 #include <SDL3/SDL_gpu.h>
 #include <memory>
 
-// Model-space point lights the original renderer used for this vertex buffer.
+// Point lights in centimetres, resolved to world space on the first draw.
 struct Lamp
 {
     float centre[3], radius, colour[3], inner;
 };
 
-const std::vector<Lamp>* vertex_lamps(uint32_t address, const Gpu_vertex& first);
+const std::vector<Lamp>* vertex_lamps(uint32_t address, const Gpu_vertex& first, const float* view, const Camera_view& camera);
 void forget_lamps(uint32_t address = 0, uint32_t bytes = 0);
 
 struct Terrain_patch;
@@ -21,7 +21,7 @@ struct Aether
     static std::unique_ptr<Aether> prepare_pipelines(SDL_GPUDevice* device, bool standby = false);
     virtual bool initialize(uint32_t width, uint32_t height) = 0;
     virtual ~Aether() = default;
-    virtual void add_lamps(const float* view, const std::vector<Lamp>& sources) = 0;
+    virtual void add_lamps(const std::vector<Lamp>& sources) = 0;
     struct Geometry
     {
         const float* view;

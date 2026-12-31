@@ -153,7 +153,7 @@ void game_thread_main();
 void focus_install(Cpu& c);
 void training_install(Cpu& c);
 void carry_install(Cpu& c);
-void sling_install(Cpu& c);
+void sling_install(Cpu& c, std::vector<PageFunction>& pages);
 void bullet_knockback_install(Cpu& c);
 void carry_watch_poses(Cpu& c);
 // Registers every native replacement of an imported Windows function; runs once guest memory exists.

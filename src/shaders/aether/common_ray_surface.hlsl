@@ -51,7 +51,7 @@ float3 ray_direct_light_diffuse(float3 pos, float3 normal, float2 px, uint count
     sunlight = radiance_cache_sun_diffuse(normal);
     if (any(sunlight > 0) && rt_trace_occluder(pos + normal * 0.015f, -sun.xyz, 0.005f, 150) >= 0)
         sunlight = 0;
-    return count > 1 ? sunlight + lamp_light(pos, normal) : sunlight;
+    return count > 1 ? sunlight + lamp_light(pos, normal, true) : sunlight;
 }
 float3 ray_direct_light_diffuse(float3 pos, float3 normal, float2 px, uint count)
 {
@@ -62,9 +62,18 @@ float ray_trace_sky_visibility(float3 pos, float3 normal, float3 dir)
 {
     return rt_trace_occluder(pos + normal * 0.015f, dir, 0.005f, 40) < 0 ? 1 : 0;
 }
-float3 shade_secondary(RaySurface h)
+float3 shade_secondary(RaySurface h, out float direct_luma)
 {
     float confidence;
     float3 bounced = radiance_cache_lookup_bounced_smooth(h.position, h.normal, confidence);
-    return h.emission + h.albedo * (ray_direct_light_diffuse(h.position,h.normal,0,1 + lamp_count) + lerp(sky(h.normal),bounced,confidence));
+    float3 diffuse = h.albedo * (1.0f - h.metallic);
+    float3 direct = diffuse * ray_direct_light_diffuse(h.position, h.normal, 0, 1 + lamp_count);
+    direct_luma = luminance(direct);
+    // A cold cache cell in a closed room has no view of the sky.
+    if (confidence < 1.0f)
+    {
+        float visible = ray_trace_sky_visibility(h.position, h.normal, h.normal);
+        bounced = lerp(sky(h.normal) * visible, bounced, confidence);
+    }
+    return h.emission + direct + diffuse * bounced;
 }

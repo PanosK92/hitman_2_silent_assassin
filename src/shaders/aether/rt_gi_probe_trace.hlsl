@@ -39,7 +39,7 @@ float4 rt_gi_trace_single_ray(
     uint      feedback_slot,
     inout uint seed,
     out float2 coverage,
-    out float sun_luma,
+    out float direct_luma,
     out float lamp_size)
 {
     // Hardware ray query against the current submitted geometry.
@@ -66,7 +66,7 @@ float4 rt_gi_trace_single_ray(
     float3 radiance = 0.0f;
     float  hit_dist = rt_gi_max_hit_dist;
 
-    sun_luma  = 0.0f;
+    direct_luma  = 0.0f;
     lamp_size = 0.0f;
     bool emitter_hit = hit.hit && any(hit.emission > 1e-4f);
     // Part of the view the hit triangle covers. The probe can average a panel or a tube, but it meets
@@ -101,7 +101,7 @@ float4 rt_gi_trace_single_ray(
                 float3 sunlight = ray_direct_light_diffuse(hit.position, hit.normal, ray_seed_px, 1u);
                 float3 reflected_sun = rt_gi_reflected_sun(hit, hit_diffuse, -dir, sunlight);
                 radiance += reflected_sun;
-                sun_luma = luminance(reflected_sun);
+                direct_luma = luminance(reflected_sun);
             }
         }
         else
@@ -151,16 +151,17 @@ float4 rt_gi_trace_single_ray(
                 }
                 indirect = lerp(sky(hit.normal) * sky_vis, cache_bounced, cache_weight);
             }
-            radiance = hit.emission + hit_diffuse * (max(direct_at_hit - sunlight, 0.0f) + indirect);
+            float3 reflected_lamps = hit_diffuse * max(direct_at_hit - sunlight, 0.0f);
+            radiance = hit.emission + reflected_lamps + hit_diffuse * indirect;
             if (any(sunlight > 0.0f))
             {
                 float3 reflected_sun = rt_gi_reflected_sun(hit, hit_diffuse, -dir, sunlight);
                 radiance += reflected_sun;
-                sun_luma = luminance(reflected_sun);
+                direct_luma = luminance(reflected_sun);
             }
             // Retain the diffuse history allowance across filtered shadow edges.
             if (light_count > 1u)
-                sun_luma = max(sun_luma, reuse * luminance(hit_diffuse * sun_bound));
+                direct_luma = max(direct_luma + luminance(reflected_lamps), reuse * luminance(hit_diffuse * sun_bound));
 
             // Seed cold hits at 1/8 and refresh converged cells at 1/32.
             if (feed_cache)
@@ -180,7 +181,7 @@ float4 rt_gi_trace_single_ray(
 
                 RaySurface far_end  = ray_surface_trace(bounce_ray, cone);
                 float3     incoming;
-                float      bounce_sun_luma = 0.0f;
+                float      bounce_direct_luma = 0.0f;
                 bool emissive_bounce = far_end.hit && any(far_end.emission > 1e-4f);
                 if (!far_end.hit)
                 {
@@ -190,13 +191,11 @@ float4 rt_gi_trace_single_ray(
                 else
                 {
                     radiance_cache_ride(radiance_cache_hit_rides(hit_rides, far_end.position, far_end.hit_distance));
-                    incoming = shade_secondary(far_end);
+                    incoming = shade_secondary(far_end, bounce_direct_luma);
                     radiance_cache_ride(hit_rides);
-                    float3 diffuse = far_end.albedo * (1.0f - far_end.metallic);
-                    bounce_sun_luma = luminance(diffuse * radiance_cache_sun_diffuse(far_end.normal));
                 }
                 radiance_cache_update(hit.position, hit.normal, 0.0f, incoming, far_end.hit ? 0.0f : 1.0f,
-                    direct_at_hit, emissive_bounce, bounce_sun_luma);
+                    direct_at_hit, emissive_bounce, bounce_direct_luma);
             }
         }
 
@@ -204,7 +203,7 @@ float4 rt_gi_trace_single_ray(
         // history is available, including on a probe's first trace.
         float knee        = min(8.0f,  paper_white * 20.0f);
         float shoulder    = min(16.0f, paper_white * 40.0f);
-        radiance = rt_gi_compress_radiance(max(radiance - hit.emission, 0.0f), max(knee, sun_luma), shoulder)
+        radiance = rt_gi_compress_radiance(max(radiance - hit.emission, 0.0f), max(knee, direct_luma), shoulder)
                  + hit.emission;
     }
 
@@ -620,7 +619,7 @@ void main_cs(uint3 group_id : SV_GroupID, uint3 local_id : SV_GroupThreadID)
             sample_count = 4u;
     }
     gi_receiver_rides = radiance_cache_receiver_rides(probe_px, probe.position, render_uv_to_screen_uv(curr_px_center / full_res));
-    float sun_luma = 0.0f;
+    float direct_luma = 0.0f;
     float lamp_size = 0.0f;
     float4 sample_ray = 0.0f;
     float2 coverage = 0.0f;
@@ -634,18 +633,18 @@ void main_cs(uint3 group_id : SV_GroupID, uint3 local_id : SV_GroupThreadID)
         float2 sub_uv = stratum + (frac(jitter + offset) - 0.5f) * float2(0.5f, 0.25f);
         float2 uv01   = (float2(local_id.xy) + frac(sub_uv + offset)) / float(rt_gi_oct_res);
         float3 dir    = rt_gi_hemi_decode(uv01, basis_t, basis_b, probe.normal);
-        float ray_sun;
+        float ray_direct_luma;
         float ray_lamp;
         float2 ray_coverage;
         sample_ray += rt_gi_trace_single_ray(ray_origin, dir, cone, ray_seed_px, light_count, mip_count, paper_white,
-            i == 0u ? feedback_slot : 1u, seed, ray_coverage, ray_sun, ray_lamp);
+            i == 0u ? feedback_slot : 1u, seed, ray_coverage, ray_direct_luma, ray_lamp);
         lamp_size = max(lamp_size, ray_lamp);
-        sun_luma += ray_sun;
+        direct_luma += ray_direct_luma;
         coverage += ray_coverage;
     }
     sample_ray /= float(sample_count);
     coverage /= float(sample_count);
-    sun_luma /= float(sample_count);
+    direct_luma /= float(sample_count);
     bool emitter_hit = coverage.y > 0.0f;
     float lamp_trust = smoothstep(0.0006f, 0.003f, lamp_size);
     float3 final_rad  = sample_ray.rgb;
@@ -797,7 +796,7 @@ void main_cs(uint3 group_id : SV_GroupID, uint3 local_id : SV_GroupThreadID)
                 if (exact_lock)
                     spike_cap = max(spike_cap, max(prev_luma, gs_tile_level) * (1.0f + 0.12f / max(1.0f - history_weight, 0.02f)));
                 spike_cap        *= 1.0f + 3.0f * (ride_lock ? light_changed : 0.0f);
-                final_rad         = rt_gi_compress_radiance(max(final_rad, 0.0f), max(spike_cap, sun_luma), spike_cap);
+                final_rad         = rt_gi_compress_radiance(max(final_rad, 0.0f), max(spike_cap, direct_luma), spike_cap);
             }
             // On unlocked probes, aggressively drop stale history when a near dynamic occluder arrives or departs
             // so moving vehicles never leave dark GI trails behind them on static asphalt.
@@ -833,7 +832,7 @@ void main_cs(uint3 group_id : SV_GroupID, uint3 local_id : SV_GroupThreadID)
         {
             // freshly allocated / disoccluded probe with zero temporal history: bound raw 1-ray spikes on frame 0
             // so thin-geometry adaptive probes popping under TAA jitter never inject 40x single-ray blobs
-            final_rad         = rt_gi_compress_radiance(max(final_rad, 0.0f), max(sun_luma, min(4.0f, paper_white * 5.0f)), min(8.0f, paper_white * 8.0f));
+            final_rad         = rt_gi_compress_radiance(max(final_rad, 0.0f), max(direct_luma, min(4.0f, paper_white * 5.0f)), min(8.0f, paper_white * 8.0f));
         }
     }
 

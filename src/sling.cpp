@@ -8,6 +8,7 @@ namespace
 using namespace DirectX;
 constexpr uint32_t player_table = 0x656b08;
 uint32_t previous_pose, selected;
+PageFunction release_page;
 
 // Forward and up axes of the bind meshes in tools/weapons/export.py.
 struct Gun
@@ -48,7 +49,7 @@ const Gun* long_gun(Cpu& c, uint32_t item)
 // Use the same inventory cursor as 518aa0. The game owns and serializes
 // every weapon, including its clip. Ignore both hands and the gun coming
 // out of the sling during a swap.
-const Gun* stowed(Cpu& c, uint32_t player, uint32_t right, uint32_t incoming)
+const Gun* stowed(Cpu& c, uint32_t player, uint32_t right, uint32_t incoming, uint32_t* object = nullptr)
 {
     const uint32_t left = method(c, player, 0x4d0);
     c.r[4] -= 16;
@@ -70,7 +71,11 @@ const Gun* stowed(Cpu& c, uint32_t player, uint32_t right, uint32_t incoming)
             c.r[1] = c.rd32(c.rd32(0x6a6c5c) + 0x98);
             const uint32_t item = call_guest(0x422b00, {ref}, true);
             if (item != right && item != left)
+            {
                 gun = long_gun(c, item);
+                if (gun && object)
+                    *object = item;
+            }
         }
     }
     c.r[4] += 16;
@@ -86,16 +91,68 @@ uint32_t equip(Cpu& c)
     return ret_stdcall(c, result, 1);
 }
 
+// A ground pickup can arrive in the frame that an inventory draw was
+// queued, before the right hand reports the item. Follow the original
+// action list (46ef40) and account for any release already behind it.
+uint32_t pending_draw(Cpu& c, uint32_t player)
+{
+    const uint32_t queue = c.rd32(player + 0x1f1);
+    if (!queue)
+        return 0;
+    c.r[4] -= 16;
+    const uint32_t cursor = c.r[4];
+    method(c, queue, 0x48, {cursor});
+    uint32_t item = 0;
+    for (;;)
+    {
+        const uint32_t action = method(c, queue, 0x50, {cursor});
+        if (!c.rd32(cursor) || !action)
+            break;
+        const uint32_t code = c.rd32(action + 4);
+        if (code == 8)
+            item = c.rd32(action + 8);
+        else if (code == 4 || code == 6 || code == 10 || code == 11)
+            item = 0;
+    }
+    c.r[4] += 16;
+    return item;
+}
+
+// Pickup asks each hand whether its weapon has to be dropped. Let the
+// original release routine check and queue the correct holster (6 or 5)
+// before it considers a drop or hand transfer. DropItem has its own path.
+uint32_t release_hand(Cpu& c, uint32_t pc)
+{
+    const bool all = game->options.cheat_all_weapons;
+    if (!game->options.weapon_sling && !all)
+        return release_page(c, pc);
+    const uint32_t player = c.r[6];
+    if (pc == 0x515df0 && !c.r[0] && c.rd32(c.r[4] + 8) == 0x51644b)
+    {
+        const uint32_t pending = pending_draw(c, player);
+        if (long_gun(c, pending) && (all || !stowed(c, player, pending, 0)))
+            return release_page(c, 0x515e40);
+        c.r[0] = 0;
+    }
+    if ((pc == 0x515e3c || pc == 0x515f48) && c.r[0])
+    {
+        const uint32_t held = c.r[7], drop = c.r[0];
+        const uint32_t right = pc == 0x515e3c ? held : method(c, player, 0x4d4);
+        const bool other = right != held && long_gun(c, right);
+        const bool holster = long_gun(c, held) && (all || (!other && !stowed(c, player, right, selected)));
+        c.r[0] = holster ? 0 : drop;
+    }
+    return release_page(c, pc);
+}
+
 uint32_t action(Cpu& c)
 {
     const bool all = game->options.cheat_all_weapons;
     if (!all && !game->options.weapon_sling)
         return 0x515530;
-    // Only replace the automatic right-hand release queued by pickup
-    // (515dd0) or item selection (5169a0). Explicit drops stay stock.
+    // Inventory selection inlines its own right-hand release.
     const uint32_t caller = c.rd32(c.r[4]);
-    if (caller == 0x515ed5 || caller == 0x515eb0 || caller == 0x51717a ||
-        caller == 0x517154 || caller == 0x5171a0)
+    if (caller == 0x51717a || caller == 0x517154 || caller == 0x5171a0)
     {
         const uint32_t player = c.r[1], right = method(c, player, 0x4d4);
         if (long_gun(c, right) && (all || !stowed(c, player, right, selected)))
@@ -110,6 +167,7 @@ struct Attachment
     uint32_t player, start;
     const Gun* gun;
     XMMATRIX frame;
+    uint32_t item;
 };
 Attachment back;
 
@@ -118,7 +176,8 @@ void attach(Cpu& c, uint32_t player, uint32_t palette)
     back.gun = nullptr;
     if (!palette || c.rd32(player + 0x11f0) != 3 || c.rd8(player + 0x11ee))
         return;
-    const Gun* gun = stowed(c, player, method(c, player, 0x4d4), 0);
+    uint32_t item = 0;
+    const Gun* gun = stowed(c, player, method(c, player, 0x4d4), 0, &item);
     if (!gun)
         return;
     auto bone = [&](uint32_t id)
@@ -140,7 +199,7 @@ void attach(Cpu& c, uint32_t player, uint32_t palette)
     const XMVECTOR y = XMVector3Cross(z, x);
     if (!(XMVectorGetX(XMVector3LengthSq(y)) > 0.9f))
         return;
-    back = {player, 0, gun, XMMATRIX(x, y, z, XMVectorSetW((l + r) * 0.25f + h * 0.5f, 1))};
+    back = {player, 0, gun, XMMATRIX(x, y, z, XMVectorSetW((l + r) * 0.25f + h * 0.5f, 1)), item};
 }
 
 uint32_t pose(Cpu& c)
@@ -155,13 +214,21 @@ uint32_t pose(Cpu& c)
 }
 }
 
-void sling_install(Cpu& c)
+void sling_install(Cpu& c, std::vector<PageFunction>& pages)
 {
     if (c.rd32(player_table + 0x43c) != 0x515530 || c.rd32(player_table + 0x458) != 0x5169a0)
         fatal("Weapon sling: unexpected action table");
+    release_page = pages[0x515];
+    pages[0x515] = release_hand;
     c.wr32(player_table + 0x43c, thunk_create("Weapon sling: release", action));
     if (!game->options.weapon_sling)
         return;
+    // Anathema's 0x4f8db0 only sends HelpRifleFirstPickup. Use the
+    // standard notification from missions without the one-rifle hint.
+    constexpr uint32_t anathema_pickup = 0x6531c8 + 0x84;
+    if (c.rd32(anathema_pickup) != 0x4f8db0)
+        fatal("Weapon sling: unexpected Anathema pickup handler");
+    c.wr32(anathema_pickup, 0x5b6000);
     previous_pose = c.rd32(player_table + 0x474);
     c.wr32(player_table + 0x474, thunk_create("Weapon sling: torso", pose));
     c.wr32(player_table + 0x458, thunk_create("Weapon sling: equip", equip));
@@ -194,29 +261,31 @@ void Model_pack::draw_sling(const Gpu_draw& source, uint32_t start) const
     const Mesh& mesh = **it;
     const auto axis = [](int id) { return XMVectorSetByIndex(XMVectorZero(), id > 0 ? 1.f : -1.f, std::abs(id) - 1); };
     const XMVECTOR f = axis(gun.forward), u = axis(gun.up);
-    const XMMATRIX bind(f, u, XMVector3Cross(f, u), g_XMIdentityR3);
+    XMMATRIX bind(f, u, XMVector3Cross(f, u), g_XMIdentityR3);
+    if (mesh.name == "mp5sd")
+        bind *= XMMatrixRotationX(XMConvertToRadians(-20.f)); // export.py's tilted receiver
     const XMMATRIX target = XMMatrixTranslation(mesh.name == "shotgun" ? -28.f : 0.f, 0, 0) *
         XMMATRIX(XMVectorSet(-0.6f, 0.8f, 0, 0), XMVectorSet(0.8f, 0.6f, 0, 0),
                  XMVectorSet(0, 0, -1, 0), XMVectorSet(-5, 17, 15, 1));
     const XMMATRIX view = back.frame * XMLoadFloat4x4((const XMFLOAT4X4*)source.vertex.world_view);
     Gpu_draw draw = source;
     draw.pipeline.topology = 4;
-    draw.textures[0] = mesh.sheet->atlas;
-    draw.samplers[0].address_u = draw.samplers[0].address_v = 3;
-    draw.samplers[0].mip = 2;
     draw.tessellation = -1;
     draw.grass = false;
-    XMStoreFloat4x4((XMFLOAT4X4*)draw.vertex.world_view, XMMatrixTranslation(-mesh.center[0], -mesh.center[1], -mesh.center[2]) *
-                    XMMatrixTranspose(bind) * target * view);
+    const XMMATRIX receiver = XMMatrixTranslation(-mesh.center[0], -mesh.center[1], -mesh.center[2]) *
+                              XMMatrixTranspose(bind) * target * view;
+    XMStoreFloat4x4((XMFLOAT4X4*)draw.vertex.world_view, receiver);
     auto render = [&](const Mesh& part)
     {
-        if (game->options.remastered_weapons && part.sheet->atlas)
+        if (enabled(part))
         {
-            draw.textures[0] = part.sheet->atlas;
-            const Level& level = part.level(draw);
-            gpu_draw(draw, level);
+            Gpu_draw weapon = draw;
+            part.bind(weapon, true);
+            gpu_draw(weapon, part.level(weapon));
             return true;
         }
+        draw.samplers[0].address_u = draw.samplers[0].address_v = 3;
+        draw.samplers[0].mip = 2;
         const auto found = stock.find(&part);
         bool drawn = false;
         if (found != stock.end())
@@ -231,14 +300,36 @@ void Model_pack::draw_sling(const Gpu_draw& source, uint32_t start) const
     };
     if (!render(mesh))
         return;
-    if (mesh.name == "shotgun")
-        for (const auto& part : meshes)
-            if (part->name == "shotgun_barrels")
-            {
-                XMStoreFloat4x4((XMFLOAT4X4*)draw.vertex.world_view,
-                                XMMatrixTranslation(55, 3, 0) * target * view);
-                render(*part);
-            }
+
+    // The magazine, pump or barrels are siblings of the receiver. Use
+    // their actual placement in this weapon, even if it was loaded stowed.
+    const Cpu& c = game->c;
+    uint32_t body = 0, attachment = 0;
+    const Mesh* part = nullptr;
+    for (uint32_t node = c.rd32(back.item + 0x50); node; node = c.rd32(node + 0x60))
+    {
+        if (c.rd32(node + 0x3c) & 0x2000) // not a model
+            continue;
+        const Mesh* model = group(c, c.rd32(node + 0x68));
+        if (model == &mesh)
+            body = node;
+        else if (model)
+        {
+            attachment = node;
+            part = model;
+        }
+    }
+    if (body && part)
+    {
+        // Scene nodes store forward, up, right. RenderD3D uses right, up, forward.
+        const auto pose = [&](uint32_t node)
+        {
+            const auto* v = reinterpret_cast<const XMFLOAT3*>(c.host(node));
+            return XMMATRIX(XMLoadFloat3(v + 2), XMLoadFloat3(v + 1), XMLoadFloat3(v), XMVectorSetW(XMLoadFloat3(v + 3), 1));
+        };
+        XMStoreFloat4x4((XMFLOAT4X4*)draw.vertex.world_view, pose(attachment) * XMMatrixInverse(nullptr, pose(body)) * receiver);
+        render(*part);
+    }
 
     // A leather loop runs from the fore-end, over the shoulder and
     // around the opposite side of the torso to the stock (centimetres).

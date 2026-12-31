@@ -278,19 +278,15 @@ struct Scene final : Aether
         }
     }
 
-    void add_lamps(const float* m, const std::vector<Lamp>& sources) override
+    void add_lamps(const std::vector<Lamp>& sources) override
     {
-        for (const Lamp& source : sources)
+        for (const Lamp& lamp : sources)
         {
-            Lamp lamp = source;
-            const float* p = source.centre;
-            for (int j = 0; j < 3; ++j)
-                lamp.centre[j] = (p[0] * m[j] + p[1] * m[j+4] + p[2] * m[j+8] + m[j+12]) * 0.01f;
             // A room's geometry reuses a lamp across many draws.
             const bool known = std::any_of(lamps.begin(), lamps.end(), [&](const Lamp& other)
             {
                 for (int i = 0; i < 3; ++i)
-                    if (std::abs(other.centre[i] - lamp.centre[i]) > 0.01f || other.colour[i] != lamp.colour[i])
+                    if (std::abs(other.centre[i] - lamp.centre[i]) > 1.f || other.colour[i] != lamp.colour[i])
                         return false;
                 return other.radius == lamp.radius;
             });
@@ -494,9 +490,11 @@ struct Scene final : Aether
         for (const Lamp& lamp : lamps)
         {
             Vertex record[3] = {};
-            std::copy_n(lamp.centre, 3, record[0].xyz);
             for (int i = 0; i < 3; ++i)
+            {
+                record[0].xyz[i] = lamp.centre[i] * 0.01f;
                 record[1].xyz[i] = std::pow(std::max(0.f, lamp.colour[i]), 2.2f);
+            }
             record[2].xyz[0] = lamp.inner * 0.01f;
             record[2].xyz[1] = lamp.radius * 0.01f;
             std::memcpy(output, record, sizeof(record));

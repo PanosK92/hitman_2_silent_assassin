@@ -126,7 +126,7 @@ Look at the revolver’s cylinder and grip, then the wood on the AK. I captured 
 | [![AK assault rifle in the classic inventory with the original model](docs/media/weapon-ak-original.png)](docs/media/weapon-ak-original.png) | [![AK assault rifle in the classic inventory with the remastered model](docs/media/weapon-ak-remastered.png)](docs/media/weapon-ak-remastered.png) |
 | [![Deagle .50 in the classic inventory with the original model](docs/media/weapon-deagle-original.png)](docs/media/weapon-deagle-original.png) | [![Deagle .50 in the classic inventory with the remastered model](docs/media/weapon-deagle-remastered.png)](docs/media/weapon-deagle-remastered.png) |
 
-Enable **Mods → Remastered weapons** to use installed models. The pre-mission loadout screen now preserves the wood and metal detail on these models in both SDR and HDR. Weapons without a replacement keep their original models.
+Enable **Mods → Remastered weapons** to use installed models on 47, other actors and weapons placed or dropped in the world. The pre-mission loadout screen preserves their wood and metal detail in both SDR and HDR. Weapons without a replacement keep their original models.
 
 ## Controls & mods
 
@@ -142,7 +142,7 @@ With modern controls enabled, the mouse orbits the camera while WASD moves 47 re
 - **Modern inventory.** Press Tab to slow time and open the equipment wheel. Point at an item or scroll to it, then click or press Enter to equip it. Press Esc to cancel.
 - **Modern animations.** Stand sideways on the slope at the start of Anathema. The uphill foot sits higher and 47 bends his knees to keep his balance. Inverse kinematics adjusts his legs and hips as he moves, leaving collision and movement speed unchanged. This option starts enabled under **Mods**. Restart the game after changing it.
 - **Focus interactions.** Look at a nearby item or character to see what you can do. Hold Action and scroll to choose between prompts, then release to confirm.
-- **Weapon sling.** Carry a second long gun on your back and switch between the two in your inventory. Finish with both to bring eligible weapons back to the shed.
+- **Weapon sling.** Pick up a second long gun to put the first on your back automatically. Switch between them in your inventory. A third replaces the gun in your hands. Finish with both to bring eligible weapons back to the shed.
 - **Hit effects.** With Blood enabled, Dismemberment allows direct hits from certain weapons to sever a hand or lower leg on compatible models. With the advanced renderer, you can also enable Persistent hit decals to keep marks on moving characters.
 
 ## Cut content
