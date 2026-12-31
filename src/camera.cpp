@@ -143,6 +143,7 @@ uint32_t draw_level_with_casters(Cpu& c)
     }
     return ret_stdcall(c, result, 1);
 }
+
 float degrees_of(uint32_t radians)
 {
     return std::bit_cast<float>(radians) * 57.2957795f;
@@ -309,7 +310,11 @@ uint32_t player_input(Cpu& c)
         return movement;
     // A pause or camera change isn't time spent steering. Keep aiming immediate.
     const float dt = elapsed > 0.1f ? 1.0f / 60.0f : elapsed;
-    const float offset = shooting ? 0.0f : turn_towards(orbit.offset, std::atan2((float)side, (float)forward), dt);
+    // The stock controller still gates movement. Keep the stick's exact
+    // heading in free orbit instead of snapping it to eight WASD directions.
+    float x, y;
+    const float heading = host_move_stick(x, y) ? std::atan2(-x, -y) : std::atan2((float)side, (float)forward);
+    const float offset = shooting ? 0.0f : turn_towards(orbit.offset, heading, dt);
     if (offset != orbit.offset)
     {
         face(c, orbit.root, yaw(c, orbit.root) - orbit.offset + offset);

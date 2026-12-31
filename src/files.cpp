@@ -3,6 +3,7 @@
 #include "d3d8.h"
 #include "imports.h"
 #include "threads.h"
+#include "uncensored.h"
 #include <algorithm>
 #include <cctype>
 #include <fstream>
@@ -122,6 +123,7 @@ uint32_t CreateFileA(Cpu& c)
     }
     const fs::path own = game->userdata / relative, original = game->options.install / relative;
     const bool changes = writing || disposition == CREATE_ALWAYS || disposition == CREATE_NEW || disposition == TRUNCATE_EXISTING;
+    fs::path source = original;
     auto file = std::make_shared<File>();
     if (changes)
     {
@@ -141,7 +143,10 @@ uint32_t CreateFileA(Cpu& c)
     }
     else
     {
-        const fs::path& source = is_file(own) ? own : original;
+        if (is_file(own))
+            source = own;
+        else if (const fs::path uncensored = uncensored_file(relative); !uncensored.empty())
+            source = uncensored;
         if (game->options.intro_monologue)
         {
             file->host = intro_file(source, relative);
@@ -162,7 +167,9 @@ uint32_t CreateFileA(Cpu& c)
         log_line("CreateFileA(\"%s\", 0x%08x, %u): error %u", name.c_str(), access, disposition, error);
         return fail(c, error, 0xffffffffu, 7);
     }
-    font_archive(original);
+    if (changes || source == own)
+        uncensored_save(own, changes);
+    font_archive(source);
     d3d8_enter_scene(c, name);
     const uint32_t handle = next_handle;
     next_handle += 4;

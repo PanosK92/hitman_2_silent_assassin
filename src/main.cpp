@@ -1,6 +1,7 @@
 #include "files.h"
 #include "d3d8.h"
 #include "game.h"
+#include "gpu.h"
 #include "host.h"
 #include "launcher.h"
 #include "release.h"
@@ -71,6 +72,7 @@ int play(int argc, char** argv)
     game->options.aether_gi = settings["aether_gi"] == "true";
     game->options.grass = settings["grass"] == "true";
     game->options.hd_fonts = settings["hd_fonts"] == "true";
+    game->options.controller = settings["controller"] == "true";
     game->options.modern_controls = settings["modern_controls"] == "true";
     game->options.modern_inventory = settings["modern_inventory"] == "true";
     game->options.modern_sneaking = settings["modern_sneaking"] == "true";
@@ -94,6 +96,7 @@ int play(int argc, char** argv)
     game->options.restored_rosary = settings["restored_rosary"] == "true";
     game->options.restored_disguises = settings["restored_disguises"] == "true";
     game->options.poison_syringe = settings["poison_syringe"] == "true";
+    game->options.uncensored = settings["uncensored"] == "true";
     game->options.custom_textures = settings["custom_textures"] == "true";
     game->options.save_textures = std::getenv("HM2_SAVE_TEXTURES") != nullptr;
     game->options.gamma = std::stof(settings["gamma"]);
@@ -106,6 +109,8 @@ int play(int argc, char** argv)
         const std::string argument = argv[i];
         if (argument == "--install" && i + 1 < argc)
             game->options.install = std::filesystem::u8path(argv[++i]);
+        else if (argument == "--allow-vulkan-retry")
+            game->allow_vulkan_retry = true;
         else if (argument == "--mute")
             game->options.mute = true;
         else if (argument == "--backend" && i + 1 < argc)
@@ -141,10 +146,13 @@ int play(int argc, char** argv)
     textures_start();
     try
     {
-        return host_run();
+        const int result = host_run();
+        return game->retry_vulkan ? retry_vulkan_exit : result;
     }
     catch (const std::exception& problem)
     {
+        if (gpu_retry_vulkan(problem.what()))
+            return retry_vulkan_exit;
         hitman::write_crash_report(std::string(problem.what()) + "\n");
         return 1;
     }

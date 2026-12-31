@@ -7,7 +7,7 @@ struct Light
     float4 position;    // view space; w: type (1 point, 2 spot, 3 directional)
     float4 direction;   // view space, normalised; w: range
     float4 attenuation; // constant, linear, quadratic, falloff
-    float4 cone;        // cos(theta / 2), cos(phi / 2)
+    float4 cone;        // cos(theta / 2), cos(phi / 2), 1 for the level's own fill light
 };
 
 // Matches Gpu_lighting.

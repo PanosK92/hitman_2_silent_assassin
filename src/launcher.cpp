@@ -1,4 +1,5 @@
 #include "launcher.h"
+#include "uncensored.h"
 #include "release/cache.h"
 #include "release_identity.h"
 #include "recompilation_launcher.h"
@@ -19,9 +20,9 @@ const Section sections[] =
     {L"Camera", L"How much you see, and from how far", L"\xE722"},
     {L"Detail", L"The game's own detail options", L"\xE9E9"},
     {L"Sound", L"Volumes and subtitles", L"\xE767"},
-    {L"Controls", L"Mouse", L"\xE962"},
+    {L"Controls", L"Mouse and controller", L"\xE962"},
     {L"Mods", L"Optional gameplay changes", L"\xE7B8"},
-    {L"Cut Content", L"Select a restoration to read its story. Each uses material from your installed copy of the game.", L"\xE8C6"},
+    {L"Cut Content", L"Select a restoration to read its story. Each uses material from your own copy of the game.", L"\xE8C6"},
     {L"Bug fixes", L"Corrections to the original game", L"\xE73E"},
     {L"Cheats", L"Live gameplay shortcuts. Mission progress and inventory can be saved.", L"\xE945"},
     {L"Maintenance", L"Package cleanup", L"\xE90F"},
@@ -50,6 +51,7 @@ const std::map<std::string, const wchar_t*> labels =
     {"sound_effects_volume", L"Sound effects"}, {"music_volume", L"Music"}, {"speech_volume", L"Speech"}, {"eax", L"EAX room effects"}, {"sound_channels", L"Sound channels"}, {"subtitles", L"Subtitles"},
     {"field_of_view", L"Field of view"}, {"camera_distance", L"Camera distance"},
     {"mouse_speed", L"Mouse speed"}, {"invert_mouse", L"Invert mouse"},
+    {"controller", L"Controller"},
     {"modern_controls", L"Modern controls"},
     {"modern_inventory", L"Modern inventory"},
     {"modern_sneaking", L"Modern sneaking"},
@@ -73,6 +75,7 @@ const std::map<std::string, const wchar_t*> labels =
     {"restored_rosary", L"Rosary beads"},
     {"poison_syringe", L"Poison syringe"},
     {"restored_disguises", L"Restored disguises"},
+    {"uncensored", L"Uncensored"},
 };
 
 const std::map<std::string, std::map<std::string, const wchar_t*>> choice_labels =
@@ -115,13 +118,33 @@ std::vector<Field> restore()
         {
             section = setting.section;
             ++category;
+            if (section == "graphics")
+            {
+                Field notice;
+                notice.kind = Kind::notice;
+                notice.section = "launcher";
+                notice.key = "hardware_notice";
+                notice.category = category;
+                notice.rank = -3;
+                notice.label = L"Enhanced graphics are off by default for a reason";
+                notice.summary = L"Only touch this section if you know about computers and how strong yours is. Old PC or onboard graphics? Leave it alone.";
+                notice.caution = notice.wide = notice.transient = notice.live = notice.ignores_master = true;
+                fields.push_back(std::move(notice));
+            }
         }
         Field f;
         f.section = section;
         f.key = setting.key;
         f.label = labels.at(setting.key);
         f.help = setting.help;
-        if (f.key == "confession")
+        if (f.key == "controller")
+            f.help =
+                "Xbox button names. Move with the left stick and look with the right. Hold LB to run, B to sneak or the left stick button to crouch. "
+                "Press the right stick for first person. LT aims with Hold to aim enabled. RT fires or uses an item. X reloads and Y draws or holsters.\n\n"
+                "A interacts. Hold A and use the D-pad up or down to choose an action. Left and right lean. Back opens the map. Start pauses.\n\n"
+                "RB opens inventory. Point with the right stick or cycle with the D-pad. A equips, X drops and B cancels. "
+                "In menus either stick moves the pointer. A clicks and B goes back.";
+        else if (f.key == "confession")
             f.help =
                 "The confession at Gontranno uses eight of thirteen recordings in the English game. The scene skips one of Father Vittorio's replies "
                 "even though its subtitle survives. Four more recordings have no captions.\n\n"
@@ -182,6 +205,17 @@ std::vector<Field> restore()
                 "We used the outfits already in the park and kept the original suspicion rules.\n\n"
                 "Start Kirov Park Meeting and use Take clothes on a fallen guard. The two soldiers can now supply uniforms "
                 "and the three bodyguards give you the suit they wear.";
+        else if (f.key == "uncensored")
+            f.help = std::string(uncensored_ready(uncensored_folder()) ? "Ready: your 1.01 files were found." : "Not active yet: no complete English 1.01 files were found.") +
+                "\n\nSteam sells version 1.02, which edits the three Gurdwara missions. This brings back the 2002 originals from version 1.01.\n\n"
+                "Temple City Ambush: five female cult members, the word gurdwara in the briefing and dialogue, cries to Kali, "
+                "a slur by Agent Smith that 1.02 mutes, and the logo on an assassin's cap.\n\n"
+                "The Death of Hannelore: three bottles, a guard's line and the original posters and PharmaShiva boxes.\n\n"
+                "Terminal Hospitality: Hindu gods on the temple carvings, posters and PharmaShiva boxes, plus two spoken lines. "
+                "1.02 shows bare stone and the cult leader's face.\n\n"
+                "Copy streams.wav and the Scenes folder from your own 1.01 game, such as the GOG release, into a folder named uncensored "
+                "beside this program. Every other mission keeps using your Steam files. A save made inside one of these missions keeps the version "
+                "it was made in, so restart the mission after switching.";
         f.summary = summaries.count(f.key) ? summaries.at(f.key) : wide(setting.help);
         f.initial = setting.initial;
         f.value = settings[setting.key];
@@ -189,7 +223,7 @@ std::vector<Field> restore()
         f.rank = (int)fields.size();
         // watch_settings in host.cpp takes these over.
         const bool models = f.key == "remastered_weapons" || f.key == "remaster_props";
-        f.live = section == "cheats" || models || (section == "graphics" && f.key != "upscaler" && f.key != "upscaler_quality") || section == "camera" || f.key == "gamma" || f.key == "screenshots";
+        f.live = section == "cheats" || models || (section == "graphics" && f.key != "upscaler" && f.key != "upscaler_quality") || section == "camera" || f.key == "gamma" || f.key == "screenshots" || f.key == "controller";
         f.immediate = models || section == "cheats";
         f.restart = !f.live;
         f.choices = setting.choices;
@@ -214,7 +248,8 @@ void save(const std::vector<Field>& fields)
     Settings settings;
     settings.executable = std::filesystem::u8path(fields.at(0).value);
     for (size_t i = 1; i < fields.size(); ++i)
-        settings.values[fields[i].key] = fields[i].value;
+        if (!fields[i].transient)
+            settings.values[fields[i].key] = fields[i].value;
     settings_write(settings_file(), settings);
 }
 
@@ -260,8 +295,10 @@ Config configuration()
     {
         if (!std::filesystem::is_regular_file(std::filesystem::u8path(fields.at(0).value)))
             throw std::runtime_error("Choose hitman2.exe in your game folder first.");
-        return quote(executable().wstring()) + L" --play";
+        return quote(executable().wstring()) + L" --play --allow-vulkan-retry";
     };
+    config.retry_launch_code = retry_vulkan_exit;
+    config.retry_launch_command = quote(executable().wstring()) + L" --play --backend vulkan";
     return config;
 }
 }

@@ -160,7 +160,6 @@ struct Texture : Com_object
     float tessellation = -1;
     bool grass = false;
     bool stock_cypress = false;
-    bool hero_atlas = false;
     Tile_mode tiling = Tile_mode::authored;
     bool painted_shadow = false;
     uint32_t usage = 0, pool = 0;
@@ -1663,6 +1662,9 @@ Gpu_draw prepare_draw(Cpu& c, uint32_t fvf, uint32_t primitive)
             to.attenuation[3] = from[19];
             to.cone[0] = std::cos(from[23] / 2);
             to.cone[1] = std::cos(from[24] / 2);
+            // RenderD3D (0x1001ceb0) gives a model its three strongest lamps in slots 0 to 2 and the level's directional light,
+            // the only kind with an ambient part, in slot 3.
+            to.cone[2] = light[0] == 3 && (it->first[1] == 3 || to.ambient[0] || to.ambient[1] || to.ambient[2]) ? 1.0f : 0.0f;
         }
     }
 
@@ -1734,7 +1736,6 @@ Gpu_draw prepare_draw(Cpu& c, uint32_t fvf, uint32_t primitive)
                 draw.tessellation = texture->tessellation;
                 draw.grass = texture->grass;
                 draw.stock_cypress = texture->stock_cypress;
-                draw.hero_atlas = texture->hero_atlas;
                 draw.tiling = texture->tiling;
             }
             fragment.result[stage][1] = 1;
@@ -2047,7 +2048,7 @@ uint32_t draw_indexed(Cpu& c, uint32_t primitive, uint32_t first, uint32_t verte
             list_indices(primitive, count, geometry.indices, corner);
         read_vertices(c, fvf, start, stride, geometry.vertices);
     }
-    if (animations_collecting() && c.rd32(c.r[4]) == 0x1000907d && primitive == 5 && fvf == 0x152 &&
+    if (animations_collecting() && !gpu_recording_casters() && c.rd32(c.r[4]) == 0x1000907d && primitive == 5 && fvf == 0x152 &&
         stride == 36 && draw.pipeline.depth_write && draw.pipeline.depth_test && !draw.pipeline.blend && !impacts_section(start))
         animations_surface(geometry, cached, draw.vertex.world_view);
     if (original && game->options.weapon_sling && !draw.pipeline.blend && draw.textures[0])
@@ -2228,7 +2229,6 @@ void d3d8_name_texture(Cpu& c, uint32_t guest, const std::string& name)
     texture->tessellation = texture_tessellation(name);
     texture->tiling = tile_mode(name);
     texture->stock_cypress = name == "H2_C1M_Plant_11a" || name == "H2_C1M_Plant_14a" || name == "H2_C1M_LOD_05a";
-    texture->hero_atlas = name.starts_with("H2_Hero_");
     texture->grass = image.memory && texture_grass_candidate(name) && texture_is_grass(image.format, image.width, image.height, upload_data(c, image));
     if (game->options.save_textures && image.memory)
         texture_save(name, image.format, image.width, image.height, upload_data(c, image));

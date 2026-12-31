@@ -324,7 +324,7 @@ void main_cs(uint3 group_id : SV_GroupID, uint3 local_id : SV_GroupThreadID)
 
     }
     uint2  probe_px    = rt_gi_unpack_pixel(probe.screen_packed);
-    bool   leaf        = rt_gi_leaf(uint2(geometry[probe_px].y, 0));
+    bool   leaf        = rt_gi_leaf(uint2(packed_normal(geometry[probe_px].y), 0));
     uint2  probe_tile  = probe_px / rt_gi_tile_size;
     uint2  sub_tile    = probe_px / rt_gi_adaptive_size;
     uint   cell_idx    = local_id.y * 8u + local_id.x;

@@ -118,7 +118,7 @@ struct Gpu_draw
     float tessellation = -1; // minimum height in centimetres, negative for unlisted materials
     bool grass = false;
     bool replacement_weapon = false;
-    bool stock_cypress = false, thin_leaves = false, hero_atlas = false;
+    bool stock_cypress = false, thin_leaves = false;
     Tile_mode tiling = Tile_mode::authored;
     Gpu_pipeline_state pipeline;
     Gpu_texture* textures[4] = {};
@@ -136,6 +136,7 @@ struct Graphics_choice
 };
 
 void gpu_start();
+bool gpu_retry_vulkan(const char* error);
 // Any thread: used from the next picture on. The advanced renderer is the master switch.
 void gpu_choose(const Graphics_choice& choice);
 bool gpu_toggle_renderer();
@@ -145,6 +146,11 @@ void gpu_enter_level(const char* scene);
 void gpu_inventory_menu();
 // The way the light of the real-time shadows travels in the world; false without them.
 bool gpu_shadow_light(float* direction);
+// Between these, what the engine draws into the picture is only recorded for the shadow maps. Call them around one view with
+// the camera of the picture that follows.
+void gpu_begin_casters();
+void gpu_end_casters();
+bool gpu_recording_casters();
 Gpu_texture* gpu_texture_create(Gpu_format format, uint32_t width, uint32_t height, uint32_t levels, bool target);
 // The picture the game draws. With HDR on, its world is drawn into a floating point scene without a limit at white, which is tone mapped
 // into the picture when the interface starts.

@@ -1,4 +1,5 @@
 #include "focus.h"
+#include "host.h"
 #include "wheel.h"
 #include "camera.h"
 #include "imports.h"
@@ -170,6 +171,8 @@ std::string action_key(Cpu& c)
     if (!readable(binding, 8) || !readable(c.rd32(binding + 4), 20))
         return {};
     const uint32_t code = c.rd32(c.rd32(binding + 4) + 16);
+    if (code == 0x11 && host_controller_active())
+        return "A";
     if (code >= 0x94 && code <= 0x98)
         return "M" + std::to_string(code - 0x93);
     if (code >= 0x53)
@@ -242,6 +245,7 @@ uint32_t update_focus(Cpu& c)
     hud_updated = true;
     hud = c.r[1];
     const uint32_t result = call_guest(hud_update, {}, true);
+    host_inventory((c.rd8(hud + menu) & 6) != 0);
     if (game->options.modern_inventory)
         wheel_update(c, hud);
     return ret_stdcall(c, result, 0);

@@ -50,3 +50,7 @@ void host_capture_mouse(bool capture);
 bool host_pointer_outside();
 // Pointer position in the game's screen coordinates. True for a free windowed cursor.
 bool host_pointer(int32_t& x, int32_t& y);
+void host_inventory(bool open);
+bool host_controller_active();
+bool host_move_stick(float& x, float& y);
+bool host_wheel_stick(float& x, float& y);

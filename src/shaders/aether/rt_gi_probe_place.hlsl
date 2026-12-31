@@ -29,7 +29,7 @@ RtGiProbe rt_gi_make_probe_at_pixel(uint2 pixel, float2 full_resolution)
     if (depth <= 0.0f)
         return probe;
 
-    uint2  normal_packed = uint2(geometry[pixel].y, 0);
+    uint2  normal_packed = uint2(packed_normal(geometry[pixel].y), 0);
     float3 normal        = rt_gi_guide(normal_packed);
     if (dot(normal, normal) < 1e-4f)
         return probe;

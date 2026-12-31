@@ -109,10 +109,19 @@ void select_item()
         wheel.current = (wheel.current + step % n + n) % n;
         wheel.x = wheel.y = 0;
     }
-    else if (dx || dy)
+    else
     {
-        wheel.x += dx;
-        wheel.y += dy;
+        float x_axis, y_axis;
+        if (host_wheel_stick(x_axis, y_axis))
+        {
+            wheel.x = 90 * x_axis;
+            wheel.y = 90 * y_axis;
+        }
+        else
+        {
+            wheel.x += dx;
+            wheel.y += dy;
+        }
         const float distance = std::hypot(wheel.x, wheel.y);
         if (distance >= 12)
         {

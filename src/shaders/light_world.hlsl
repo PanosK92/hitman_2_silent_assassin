@@ -51,21 +51,51 @@ float3 shafts(int2 pixel, float depth)
     return sum.rgb / max(sum.w, 1e-4);
 }
 
+// The lamps the engine picked for a model, up to three. With Aether they are all its direct lamp light: the lamps Aether traces
+// belong to the rooms' vertex lighting, and the engine often keeps them from a character that stands within their reach. The
+// level's fill light is left out, as the probes hold what it stood for.
+uint lamps_of(Surface surface, float3 painted, float3 position, float3 normal, out float3 to_light[8], out float3 colour[8])
+{
+    const Lighting lighting = surface.lighting;
+    const uint count = surface.use.z ? min(lighting.use.y, 8) : 0;
+    float strength[8];
+    float3 whole = lighting.scene_ambient.rgb, taken = 0, given = 0;
+    uint i;
+    for (i = 0; i < 8; ++i)
+    {
+        to_light[i] = float3(0, 1, 0);
+        colour[i] = 0;
+        strength[i] = 0;
+    }
+    for (i = 0; i < count; ++i)
+    {
+        strength[i] = light_strength(lighting.lights[i], position, to_light[i]);
+        whole += strength[i] * (lighting.lights[i].ambient.rgb + lighting.lights[i].diffuse.rgb * saturate(dot(normal, to_light[i])));
+    }
+    // Without HDR the vertex stage has already put the light into the colour. Take it back out.
+    const float3 tint = surface.use.x ? painted : clamp(painted / max(whole, 0.02), 0, 2);
+    for (i = 0; i < count; ++i)
+    {
+        if (lighting.lights[i].cone.z)
+            continue;
+        const float facing = saturate(dot(normal, to_light[i]));
+        const float3 display = tint * lighting.lights[i].diffuse.rgb * strength[i];
+        // A light with negative colours takes from the others.
+        taken -= min(display, 0) * facing;
+        colour[i] = max(display, 0);
+        given += colour[i] * facing;
+    }
+    const float3 left = linear_of(saturate(1 - taken / max(given, 1e-3)));
+    for (i = 0; i < count; ++i)
+        colour[i] = linear_of(colour[i]) * left;
+    return count;
+}
+
 // A physical material under the game's light. The game gives light in display values; here each light is linear, and they add up
 // as light does.
 float3 light_material(Material material, Surface surface, float3 painted, float3 position, float3 normal, float3 own, float open, float shadow, float3 bounce)
 {
     const float3 viewer = normalize(-position);
-    // The Hero atlas also holds the shirt, tie, shoes and metal trim.
-    // Broaden the scalp highlight only on warm, bright nonmetallic texels.
-    float skin = 0;
-    if (surface.use.w == 5)
-    {
-        skin = smoothstep(0.12, 0.30, material.albedo.g) *
-               smoothstep(0.04, 0.16, material.albedo.r - material.albedo.g) *
-               (1 - smoothstep(0.02, 0.1, material.metallic));
-        material.roughness = lerp(material.roughness, max(material.roughness, 0.65), skin);
-    }
     Shares shares = shares_of(material, normal, viewer);
     // The stock crown represents a dense clump of needles. Very little
     // of its broad dielectric reflection escapes the canopy.
@@ -77,11 +107,11 @@ float3 light_material(Material material, Surface surface, float3 painted, float3
     }
     // Scale the entire direct GGX lobe and its indirect counterpart. Reducing
     // F0 alone leaves the grazing term of Schlick's Fresnel at full strength.
-    if (surface.use.z || surface.use.w == 5)
+    if (surface.use.z)
     {
         float cloth = smoothstep(0.73, 0.81, material.roughness) * (1 - material.metallic) *
                       (1 - smoothstep(0.004, 0.022, max(material.albedo.r, max(material.albedo.g, material.albedo.b))));
-        float reflection = 1 - 0.97 * cloth - 0.20 * skin;
+        float reflection = 1 - 0.97 * cloth;
         shares.again *= reflection;
         shares.reflected *= reflection;
     }
@@ -92,6 +122,10 @@ float3 light_material(Material material, Surface surface, float3 painted, float3
         // cascades. The probes replace the baked fill and the model's fake
         // directional lights. Albedo and diffuse reflectance enter once.
         float3 energy = lit_by(material, shares, normal, viewer, to_sun, sun.xxx) * shadow;
+        float3 to_lamp[8], lamp[8];
+        const uint lamps = lamps_of(surface, painted, position, normal, to_lamp, lamp);
+        for (uint k = 0; k < lamps; ++k)
+            energy += lit_by(material, shares, normal, viewer, to_lamp[k], lamp[k]);
         // Metal shows what it mirrors, which the soft bounce at its place cannot tell. The game's own light on a model says
         // how bright its surroundings are; sky and ground come from the mirrored direction.
         if (surface.use.z && material.metallic > 0)
@@ -244,7 +278,11 @@ float4 main(float2 uv : TEXCOORD0, float4 position : SV_Position) : SV_Target0
         // The single-texture world has a separate prelit vertex channel.
         // Its texture is the albedo. Keep unsplittable stages intact.
         float3 direct_sun = sun.x * shadow * saturate(dot(normal, -shadow_light.xyz));
-        colour = texel.rgb * pow(direct_sun + bounce * ao, 1 / 2.2);
+        float3 to_lamp[8], lamp[8], lamp_light = 0;
+        const uint lamps = lamps_of(surface, light.Load(pixel).rgb, view_position, normal, to_lamp, lamp);
+        for (uint k = 0; k < lamps; ++k)
+            lamp_light += lamp[k] * saturate(dot(normal, to_lamp[k]));
+        colour = texel.rgb * pow(direct_sun + lamp_light + bounce * ao, 1 / 2.2);
     }
     if (surface.use.w == 1)
     {
@@ -301,6 +339,26 @@ float4 main(float2 uv : TEXCOORD0, float4 position : SV_Position) : SV_Target0
         colour = screen_visibility;
     else if (view == 10)
         colour = pow(max(bounce, 0), 1 / 2.2);
+    else if (view >= 13)
+    {
+        // What a physical material makes of each kind of light.
+        Material material;
+        material.albedo = linear_of(texel.rgb);
+        material.roughness = clamp(shine.r, 0.05, 1);
+        material.metallic = shine.g;
+        const float3 viewer = normalize(-view_position);
+        const Shares shares = shares_of(material, normal, viewer);
+        if (!surface.use.y)
+            colour = float3(0, 0, 0.3);
+        else if (view == 13)
+            colour = float3(material.roughness, material.metallic, 0);
+        else if (view == 14)
+            colour = pow(lit_by(material, shares, normal, viewer, -shadow_light.xyz, sun.xxx) * shadow, 1 / 2.2);
+        else if (view == 15)
+            colour = pow(shares.scattered * bounce * ao, 1 / 2.2);
+        else
+            colour = pow(shares.reflected * bounce * ao, 1 / 2.2);
+    }
     return float4(colour, 1);
 }
 

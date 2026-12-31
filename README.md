@@ -35,6 +35,19 @@ Close the game and extract each ZIP beside `hitman_2_silent_assassin_windows.exe
 
 Menus leave the pointer free. On widescreen displays, the main menu buttons and their clickable areas move together. The game draws a sharper cursor and switches to raw mouse input for camera movement during play.
 
+### Controller
+
+**Controls → Controller** is on by default. Connect an SDL-compatible gamepad before launch or during play. The table uses Xbox button names and the default game bindings.
+
+| Context | Controls |
+| --- | --- |
+| Menus | Move the pointer with either stick, press A to click and B to go back. |
+| Movement | Move with the left stick and look with the right. Hold LB to run, B to sneak or the left stick button to crouch. |
+| Actions | Press A to interact. Use D-pad up and down to select actions or adjust zoom. Press left or right to lean. |
+| Weapons | Hold LT to aim with **Hold to aim** enabled. Use RT to fire or use an item, X to reload and Y to draw or holster. |
+| Inventory | Press RB to open the inventory. With **Modern inventory** enabled, point with the right stick or cycle with the D-pad. A equips, B cancels and X drops the item. |
+| View | Press the right stick button for first person, View for the map or Menu to pause. |
+
 ### Loading and video memory
 
 You can use the main menu while the game prepares installed weapon and scenery models, the selected upscaler and lighting resources. If you start a mission immediately, its loading screen may take longer while those jobs finish.

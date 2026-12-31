@@ -51,6 +51,24 @@ std::atomic<bool> capture_wanted = false;
 enum class Mouse_mode { idle, menu, play };
 std::atomic<Mouse_mode> mouse_mode = Mouse_mode::idle;
 bool pointer_free = false, resume_click = false, mouse_key_held = false;
+std::atomic<bool> inventory_open = false, controller_active = false;
+struct Stick { float x, y; };
+std::atomic<Stick> move_stick{}, wheel_stick{};
+
+// Both devices can hold the same control. Only send a release to the
+// game when the last source lets go, including during a disconnect.
+enum Source : uint8_t { physical = 1, pad = 2 };
+uint8_t key_sources[256]{}, button_sources[8]{};
+
+bool transition(uint8_t& sources, Source source, bool down)
+{
+    const bool was_down = sources != 0;
+    if (down)
+        sources |= source;
+    else
+        sources &= ~source;
+    return was_down != (sources != 0);
+}
 
 void release_mouse_buttons();
 
@@ -142,6 +160,24 @@ void toggle_option(bool renderer)
     }
 }
 
+void send_key(Key key, Source source, bool down, bool repeat = false, bool alt = false)
+{
+    if (key.dik)
+    {
+        if (!transition(key_sources[key.dik], source, down) && !repeat)
+            return;
+        keyboard[key.dik] = down ? 0x80 : 0;
+        if (!repeat)
+            record_input(Input_kind::keyboard, key.dik, down ? 0x80 : 0);
+    }
+    if (!key.vk)
+        return;
+    virtual_keys[key.vk] = down ? 0x80 : 0;
+    const bool system = key.vk == VK_F10 || key.vk == VK_MENU || alt;
+    const uint32_t lparam = 1u | ((uint32_t)(key.dik & 0x7f) << 16) | (key.dik & 0x80 ? 1u << 24 : 0) | (repeat ? 1u << 30 : 0) | (down ? 0 : 3u << 30);
+    host_post_message(down ? (system ? WM_SYSKEYDOWN : WM_KEYDOWN) : (system ? WM_SYSKEYUP : WM_KEYUP), key.vk, lparam);
+}
+
 void handle_key(const SDL_KeyboardEvent& event)
 {
     const Key key = key_of(event);
@@ -152,8 +188,8 @@ void handle_key(const SDL_KeyboardEvent& event)
         screenshot_key_held = event.down;
         return;
     }
-    if (key.vk == 'M' && (mouse_key_held || (event.down && !event.repeat && !keyboard[key.dik] &&
-        ((event.mod & SDL_KMOD_CTRL) || keyboard[0x1d] || keyboard[0x9d]) && mouse_mode == Mouse_mode::play)))
+    const bool ctrl = (event.mod & SDL_KMOD_CTRL) || ((key_sources[0x1d] | key_sources[0x9d]) & physical);
+    if (key.vk == 'M' && (mouse_key_held || (event.down && !event.repeat && !keyboard[key.dik] && ctrl && mouse_mode == Mouse_mode::play)))
     {
         if (!mouse_key_held)
         {
@@ -173,33 +209,24 @@ void handle_key(const SDL_KeyboardEvent& event)
             return;
         }
         if (event.down && !event.repeat && !keyboard[key.dik] &&
-            ((event.mod & SDL_KMOD_CTRL) || keyboard[0x1d] || keyboard[0x9d]) && !(event.mod & (SDL_KMOD_ALT | SDL_KMOD_SHIFT)))
+            ctrl && !(event.mod & (SDL_KMOD_ALT | SDL_KMOD_SHIFT)))
         {
             held = true;
             toggle_option(key.vk == 'G');
             return;
         }
     }
-    if (key.dik)
-    {
-        keyboard[key.dik] = event.down ? 0x80 : 0;
-        if (!event.repeat)
-            record_input(Input_kind::keyboard, key.dik, event.down ? 0x80 : 0);
-    }
-    if (!key.vk)
-        return;
-    virtual_keys[key.vk] = event.down ? 0x80 : 0;
-    const bool system = key.vk == VK_F10 || key.vk == VK_MENU || (event.mod & SDL_KMOD_ALT);
-    const uint32_t lparam = 1u | ((uint32_t)(key.dik & 0x7f) << 16) | (key.dik & 0x80 ? 1u << 24 : 0) | (event.repeat ? 1u << 30 : 0) | (event.down ? 0 : 3u << 30);
-    host_post_message(event.down ? (system ? WM_SYSKEYDOWN : WM_KEYDOWN) : (system ? WM_SYSKEYUP : WM_KEYUP), key.vk, lparam);
+    send_key(key, physical, event.down, event.repeat, event.mod & SDL_KMOD_ALT);
 }
 
-void handle_button(const SDL_MouseButtonEvent& event)
+void handle_button(const SDL_MouseButtonEvent& event, Source source = physical)
 {
     // DirectInput numbers left, right, middle; SDL numbers left, middle, right.
     const uint32_t button = event.button == SDL_BUTTON_RIGHT ? 1 : event.button == SDL_BUTTON_MIDDLE ? 2 : event.button - 1u;
     if (button < 8)
     {
+        if (!transition(button_sources[button], source, event.down))
+            return;
         mouse_buttons[button] = event.down ? 0x80 : 0;
         record_input(Input_kind::mouse, 12 + button, event.down ? 0x80 : 0);
     }
@@ -222,7 +249,7 @@ void release_mouse_buttons()
 {
     for (uint8_t i = 0; i < 8; ++i)
     {
-        if (!mouse_buttons[i])
+        if (!(button_sources[i] & physical))
             continue;
         SDL_MouseButtonEvent up{};
         up.button = i == 1 ? SDL_BUTTON_RIGHT : i == 2 ? SDL_BUTTON_MIDDLE : i + 1;
@@ -340,6 +367,7 @@ void watch_settings()
         game->options.gamma = std::stof(settings["gamma"]); // gpu_show uses it, on this thread
         game->options.set_cheats(settings);
         game->options.screenshots = settings["screenshots"] == "true";
+        game->options.controller = settings["controller"] == "true";
         game->options.field_of_view = std::stof(settings["field_of_view"]);
         game->options.camera_distance = std::stof(settings["camera_distance"]);
         failures = 0;
@@ -357,12 +385,214 @@ void watch_settings()
     }
 }
 
+struct Controller
+{
+    SDL_Gamepad* device = nullptr;
+    uint64_t previous = 0, repeat = 0;
+    uint32_t held = 0, blocked = 0;
+    int scroll = 0;
+    double fraction_x = 0, fraction_y = 0;
+    Mouse_mode mode = Mouse_mode::idle;
+    bool inventory = false;
+};
+Controller controller;
+
+// Rescale the surviving range of the circular dead zone. Diagonals
+// retain their angle and turn at the same maximum rate as a cardinal.
+Stick read_stick(SDL_Gamepad* device, SDL_GamepadAxis x, SDL_GamepadAxis y)
+{
+    const float sx = SDL_GetGamepadAxis(device, x) / 32768.f;
+    const float sy = SDL_GetGamepadAxis(device, y) / 32768.f;
+    const float radius = std::sqrt(sx * sx + sy * sy);
+    constexpr float dead_zone = 0.18f;
+    if (radius <= dead_zone)
+        return {};
+    const float scale = (std::min(radius, 1.f) - dead_zone) / ((1.f - dead_zone) * radius);
+    return {sx * scale, sy * scale};
+}
+
+void move_controller_pointer(Stick stick, float dt)
+{
+    if (!stick.x && !stick.y)
+        return;
+    const int width = game->options.width, height = game->options.height;
+    if (!absolute_pointer)
+    {
+        pointer_x = width / 2;
+        pointer_y = height / 2;
+    }
+    const float speed = dt * height * 1.6f * std::hypot(stick.x, stick.y);
+    auto move = [](int value, double& fraction, int limit)
+    {
+        const int step = int(fraction);
+        fraction -= step;
+        return std::clamp(value + step, 0, limit - 1);
+    };
+    controller.fraction_x += stick.x * speed;
+    controller.fraction_y += stick.y * speed;
+    const int x = move(pointer_x, controller.fraction_x, width);
+    const int y = move(pointer_y, controller.fraction_y, height);
+    if (x != pointer_x || y != pointer_y)
+        host_post_message(WM_MOUSEMOVE, 0, (uint32_t(y) << 16) | uint32_t(x));
+    pointer_x = x;
+    pointer_y = y;
+    pointer_outside = false;
+    absolute_pointer = true;
+}
+
+void open_gamepad()
+{
+    if (controller.device)
+        return;
+    int count = 0;
+    auto* ids = SDL_GetGamepads(&count);
+    for (int i = 0; i < count && !controller.device; ++i)
+        controller.device = SDL_OpenGamepad(ids[i]);
+    SDL_free(ids);
+    if (controller.device)
+        log_line("Controller connected: %s", SDL_GetGamepadName(controller.device));
+}
+
+// SDL owns the device on the host thread. Feed the game's ordinary
+// DirectInput queues and Windows messages, never the OS desktop.
+void update_gamepad(bool enabled, uint64_t now)
+{
+    auto& state = controller;
+    if (!state.device)
+        return;
+    const Mouse_mode mode = mouse_mode;
+    const bool inventory = mode == Mouse_mode::play && inventory_open;
+    const bool playing = mode == Mouse_mode::play && !inventory;
+    const float dt = state.previous ? std::min(0.05f, float(now - state.previous) * 1e-9f) : 0;
+    const Stick left = enabled ? read_stick(state.device, SDL_GAMEPAD_AXIS_LEFTX, SDL_GAMEPAD_AXIS_LEFTY) : Stick{};
+    const Stick right = enabled ? read_stick(state.device, SDL_GAMEPAD_AXIS_RIGHTX, SDL_GAMEPAD_AXIS_RIGHTY) : Stick{};
+    uint32_t buttons = 0;
+    if (enabled)
+    {
+        for (int i = 0; i <= SDL_GAMEPAD_BUTTON_DPAD_RIGHT; ++i)
+            if (SDL_GetGamepadButton(state.device, SDL_GamepadButton(i)))
+                buttons |= 1u << i;
+        // Give the triggers a little hysteresis near their actuation point.
+        for (int i = 0; i < 2; ++i)
+        {
+            const uint32_t bit = 1u << (16 + i);
+            const auto axis = i ? SDL_GAMEPAD_AXIS_RIGHT_TRIGGER : SDL_GAMEPAD_AXIS_LEFT_TRIGGER;
+            if (SDL_GetGamepadAxis(state.device, axis) > ((state.held & bit) ? 5000 : 8500))
+                buttons |= bit;
+        }
+    }
+    // A menu click, inventory confirmation or held trigger must not
+    // become a gameplay action on returning to the mission.
+    if (!state.previous || mode != state.mode || inventory != state.inventory)
+    {
+        state.blocked = buttons & (state.previous ? state.held : ~0u);
+        state.scroll = 0;
+        state.mode = mode;
+        state.inventory = inventory;
+    }
+    state.previous = enabled ? now : 0;
+    state.blocked &= buttons;
+    if (!enabled)
+        controller_active = false;
+    else if ((buttons & ~state.held) || left.x || left.y || right.x || right.y)
+        controller_active = true;
+    state.held = buttons;
+    buttons &= ~state.blocked;
+    auto down = [buttons](SDL_GamepadButton b) { return (buttons & (1u << b)) != 0; };
+    const bool accept = down(SDL_GAMEPAD_BUTTON_SOUTH), back = down(SDL_GAMEPAD_BUTTON_EAST);
+    const bool reload = down(SDL_GAMEPAD_BUTTON_WEST), bag = down(SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER);
+    const bool up = down(SDL_GAMEPAD_BUTTON_DPAD_UP), bottom = down(SDL_GAMEPAD_BUTTON_DPAD_DOWN);
+    const bool west = down(SDL_GAMEPAD_BUTTON_DPAD_LEFT), east = down(SDL_GAMEPAD_BUTTON_DPAD_RIGHT);
+    const bool tab = game->options.hold_to_aim || game->options.modern_inventory;
+    const bool aim = playing && game->options.hold_to_aim && (buttons & (1u << 16));
+    const bool wheel = inventory && game->options.modern_inventory;
+    if (mode == Mouse_mode::menu)
+        move_controller_pointer(left.x || left.y ? left : right, dt);
+    if (playing && (right.x || right.y))
+    {
+        // At the stock sensitivity 100 input counts turn by four degrees.
+        // Integrate over wall time, keeping small motions precise for aiming.
+        const float rate = dt * (aim ? 2000.f : 4900.f) * std::hypot(right.x, right.y) *
+                           0.8f / std::max(0.1f, game->options.mouse_speed);
+        record_motion(motion_x, right.x * rate, 0);
+        record_motion(motion_y, right.y * rate * 0.75f, 4);
+    }
+    move_stick = playing ? left : Stick{};
+    wheel_stick = wheel ? right : Stick{};
+    const int scroll = mode == Mouse_mode::play ? int(up || (inventory && west)) - int(bottom || (inventory && east)) : 0;
+    if (scroll && (state.scroll != scroll || now >= state.repeat))
+    {
+        record_motion(motion_wheel, 120 * scroll, 8);
+        state.repeat = now + (state.scroll != scroll ? 360000000 : 120000000);
+    }
+    state.scroll = scroll;
+
+    // Guest movement is discrete outside free orbit. Use sectors centred
+    // on the diagonals rather than a separate dead zone for each axis.
+    const float horizontal = 0.414214f * std::abs(left.y), vertical = 0.414214f * std::abs(left.x);
+    auto key = [](uint8_t dik, uint8_t vk, bool pressed)
+    {
+        if (pressed != bool(key_sources[dik] & pad))
+            send_key({dik, vk}, pad, pressed);
+    };
+    key(0x11, 'W', playing && left.y < -vertical);
+    key(0x1f, 'S', playing && left.y > vertical);
+    key(0x1e, 'A', playing && left.x < -horizontal);
+    key(0x20, 'D', playing && left.x > horizontal);
+    key(0x2a, VK_SHIFT, playing && !bag && down(SDL_GAMEPAD_BUTTON_LEFT_SHOULDER));
+    key(0x1d, VK_CONTROL, playing && !bag && down(SDL_GAMEPAD_BUTTON_LEFT_STICK));
+    key(0x39, VK_SPACE, playing && back);
+    key(0x12, 'E', playing && accept);
+    key(0x13, 'R', playing && reload);
+    key(0x10, 'Q', playing && down(SDL_GAMEPAD_BUTTON_NORTH));
+    key(0x3b, VK_F1, playing && down(SDL_GAMEPAD_BUTTON_RIGHT_STICK));
+    key(0x2c, 'Z', playing && west);
+    key(0x2e, 'C', playing && east);
+    key(0x22, 'G', inventory && reload);
+    key(0x0f, VK_TAB, mode == Mouse_mode::play && tab && bag);
+    key(0x32, 'M', down(SDL_GAMEPAD_BUTTON_BACK));
+    key(0x01, VK_ESCAPE, down(SDL_GAMEPAD_BUTTON_START) || (!playing && back));
+    key(0x1c, VK_RETURN, (wheel || mode == Mouse_mode::idle) && accept);
+    key(0xc8, VK_UP, mode != Mouse_mode::play && up);
+    key(0xd0, VK_DOWN, mode != Mouse_mode::play && bottom);
+    key(0xcb, VK_LEFT, mode != Mouse_mode::play && west);
+    key(0xcd, VK_RIGHT, mode != Mouse_mode::play && east);
+    SDL_MouseButtonEvent button{};
+    button.button = SDL_BUTTON_LEFT;
+    button.down = playing ? (buttons & (1u << 17)) != 0 : (mode == Mouse_mode::menu || (inventory && !wheel)) && accept;
+    handle_button(button, pad);
+    button.button = SDL_BUTTON_RIGHT;
+    button.down = aim || (mode == Mouse_mode::play && !tab && bag);
+    handle_button(button, pad);
+}
+
+void close_gamepad()
+{
+    if (controller.device)
+    {
+        update_gamepad(false, 0);
+        SDL_CloseGamepad(controller.device);
+        controller = {};
+    }
+}
+
 void handle_event(const SDL_Event& event)
 {
     switch (event.type)
     {
+    case SDL_EVENT_GAMEPAD_ADDED:
+        open_gamepad();
+        break;
+    case SDL_EVENT_GAMEPAD_REMOVED:
+        if (controller.device && event.gdevice.which == SDL_GetGamepadID(controller.device))
+        {
+            close_gamepad();
+            open_gamepad();
+        }
+        break;
     case SDL_EVENT_KEY_DOWN:
     case SDL_EVENT_KEY_UP:
+        controller_active = false;
         if ((event.key.key == SDLK_RETURN || event.key.key == SDLK_KP_ENTER) && (event.key.mod & SDL_KMOD_ALT))
         {
             if (event.key.down && !event.key.repeat)
@@ -383,6 +613,8 @@ void handle_event(const SDL_Event& event)
         pointer_outside = false;
         break;
     case SDL_EVENT_MOUSE_MOTION:
+        if (event.motion.xrel || event.motion.yrel)
+            controller_active = false;
         // SDL supplies unaccelerated raw counts in relative mode. Never
         // derive a turn from the desktop position or the release warp.
         if ((!event.motion.windowID || (SDL_GetWindowRelativeMouseMode(window) &&
@@ -396,10 +628,12 @@ void handle_event(const SDL_Event& event)
         host_post_message(WM_MOUSEMOVE, 0, ((uint32_t)pointer_y << 16) | ((uint32_t)pointer_x & 0xffff));
         break;
     case SDL_EVENT_MOUSE_WHEEL:
+        controller_active = false;
         record_motion(motion_wheel, event.wheel.y * 120.0, 8);
         break;
     case SDL_EVENT_MOUSE_BUTTON_DOWN:
     case SDL_EVENT_MOUSE_BUTTON_UP:
+        controller_active = false;
         if (event.button.button == SDL_BUTTON_LEFT && (resume_click || (event.button.down && pointer_free && mouse_mode == Mouse_mode::play)))
         {
             resume_click = event.button.down;
@@ -419,8 +653,10 @@ void handle_event(const SDL_Event& event)
         // HM2_KEEP_ACTIVE keeps unattended tests running behind other windows.
         if (SDL_getenv("HM2_KEEP_ACTIVE"))
             break;
+        update_gamepad(false, 0);
         absolute_pointer = false;
         release_mouse_buttons();
+        std::fill_n(key_sources, 256, 0);
         mouse_key_held = resume_click = false;
         wheel_cancel();
         renderer_key_held = noclip_key_held = false;
@@ -601,8 +837,36 @@ bool host_mouse_button(uint32_t button)
     return button < 8 && mouse_buttons[button] != 0;
 }
 
+void host_inventory(bool open)
+{
+    inventory_open = open;
+}
+
+bool host_controller_active()
+{
+    return controller_active;
+}
+
+bool host_move_stick(float& x, float& y)
+{
+    const Stick stick = move_stick;
+    x = stick.x;
+    y = stick.y;
+    return x || y;
+}
+
+bool host_wheel_stick(float& x, float& y)
+{
+    const Stick stick = wheel_stick;
+    x = stick.x;
+    y = stick.y;
+    return x || y;
+}
+
 void host_mouse_frame(bool hud, bool pointer)
 {
+    if (!hud)
+        inventory_open = false;
     const auto mode = pointer ? Mouse_mode::menu : hud ? Mouse_mode::play : Mouse_mode::idle;
     if (mode != mouse_mode)
     {
@@ -628,6 +892,8 @@ int host_run()
     std::thread game_thread(game_thread_main);
     uint64_t close_requested = 0, watched = 0;
     const bool watch = SDL_getenv("HM2_WATCH") != nullptr, unattended = SDL_getenv("HM2_UNATTENDED") != nullptr;
+    if (!unattended)
+        open_gamepad();
     // The guest supplies the only visible cursor inside the client area.
     // SDL restores the system arrow when it leaves the window.
     if (!unattended)
@@ -645,7 +911,7 @@ int host_run()
                 host_post_message(WM_CLOSE, 0, 0);
             }
             // The player's own mouse and keyboard do not reach an unattended run, only its script does.
-            else if (!unattended || event.type < SDL_EVENT_KEY_DOWN || event.type > SDL_EVENT_MOUSE_WHEEL)
+            else if (!unattended || event.type < SDL_EVENT_KEY_DOWN || event.type > SDL_EVENT_GAMEPAD_REMOVED)
                 handle_event(event);
         }
         for (; scripted < script.size() && SDL_GetTicks() - start_ms >= script[scripted].at; ++scripted)
@@ -659,6 +925,8 @@ int host_run()
         if (mode == Mouse_mode::menu)
             pointer_free = false;
         const bool focused = (SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS) != 0;
+        if (controller.device)
+            update_gamepad(focused && game->options.controller && !pointer_free, SDL_GetTicksNS());
         const bool capture = mode == Mouse_mode::play && capture_wanted && !pointer_free && focused && !unattended;
         if (capture)
         {
@@ -689,6 +957,7 @@ int host_run()
         }
     }
     message_signal.notify_all();
+    close_gamepad();
     audio_stop();
     gpu_finish_screenshot();
     // Other guest threads may still be inside the guest's memory, so the process ends without unwinding them.

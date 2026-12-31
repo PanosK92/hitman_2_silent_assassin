@@ -41,6 +41,18 @@ std::wstring wide(const std::string& s)
     return out;
 }
 
+// Keep paths and settings strict. Child diagnostics may contain localized
+// Windows errors in the system code page, or a truncated line from a driver.
+static std::wstring diagnostic_text(const std::string& text)
+{
+    if (text.empty())
+        return {};
+    const UINT page = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), int(text.size()), nullptr, 0) ? CP_UTF8 : CP_ACP;
+    std::wstring out(text.size(), 0);
+    out.resize(MultiByteToWideChar(page, 0, text.data(), int(text.size()), out.data(), int(out.size())));
+    return out;
+}
+
 std::string utf8(const std::wstring& s)
 {
     int n = WideCharToMultiByte(CP_UTF8, 0, s.data(), int(s.size()), nullptr, 0, nullptr, nullptr);
@@ -260,7 +272,7 @@ struct Launcher
     DWORD process_id = 0;
     ULONGLONG started = 0, last_activity = 0, saved_at = 0;
     std::string pending_output;
-    bool game_visible = false, preparing = false;
+    bool game_visible = false, preparing = false, retried = false;
     bool clearing = false, cleaned = false;
     std::wstring settings_window;
     std::string active_action;
@@ -2563,11 +2575,11 @@ struct Launcher
                 std::string display_line;
                 while (std::getline(display_lines, display_line))
                     if (display_line.rfind("PREPARATION_", 0) != 0)
-                        append_log(wide(display_line) + L"\n");
+                        append_log(diagnostic_text(display_line) + L"\n");
             }
             if (pending_output.size() > 8192)
             {
-                append_log(wide(pending_output));
+                append_log(diagnostic_text(pending_output));
                 pending_output.clear();
             }
         }
@@ -2609,7 +2621,7 @@ struct Launcher
             GetExitCodeProcess(process, &code);
             if (!pending_output.empty())
             {
-                append_log(wide(pending_output));
+                append_log(diagnostic_text(pending_output));
                 pending_output.clear();
             }
             CloseHandle(process);
@@ -2617,6 +2629,19 @@ struct Launcher
             CloseHandle(output);
             output = nullptr;
             KillTimer(window, 2);
+            if (code && code == cfg.retry_launch_code && !cfg.retry_launch_command.empty() &&
+                !retried && !clearing && active_action.empty() && settings_window.empty())
+            {
+                try
+                {
+                    start_process(cfg.retry_launch_command, true);
+                    return;
+                }
+                catch (const std::exception& e)
+                {
+                    append_log(diagnostic_text(e.what()) + L"\n");
+                }
+            }
             const bool was_action = !active_action.empty();
             const bool was_scan = active_action == "scan_textures";
             active_action.clear();
@@ -2652,7 +2677,7 @@ struct Launcher
         InvalidateRect(window, nullptr, FALSE);
     }
 
-    void start_process(std::wstring command)
+    void start_process(std::wstring command, bool retry = false)
     {
         const auto exe = executable();
         SECURITY_ATTRIBUTES security{sizeof(security), nullptr, TRUE};
@@ -2687,9 +2712,13 @@ struct Launcher
         preparing = !active_action.empty();
         progress_done = progress_total = 0;
         progress_label.clear();
-        log_lines.clear();
-        log_partial.clear();
-        log_return = false;
+        retried = retry;
+        if (!retry)
+        {
+            log_lines.clear();
+            log_partial.clear();
+            log_return = false;
+        }
         append_log(clearing ? L"Preparing a clean publishing package\u2026\n"
                             : std::wstring(L"Starting ") + cfg.title + L"\u2026\n");
         tone = Tone::busy;

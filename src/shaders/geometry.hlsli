@@ -9,8 +9,25 @@ float pack_normal(float3 normal)
     return steps.x + steps.y * 4096;
 }
 
+// The number is below zero on a model the game picks the lamps for: Aether must not add the rooms' own lamps to it.
+float mark_model(float packed)
+{
+    return -1 - packed;
+}
+
+bool marked_model(float packed)
+{
+    return packed < 0;
+}
+
+float packed_normal(float value)
+{
+    return value < 0 ? -1 - value : value;
+}
+
 float3 unpack_normal(float value)
 {
+    value = packed_normal(value);
     const float high = floor(value / 4096);
     const float2 folded = float2(value - high * 4096, high) / 4095 * 2 - 1;
     float3 normal = float3(folded, 1 - abs(folded.x) - abs(folded.y));

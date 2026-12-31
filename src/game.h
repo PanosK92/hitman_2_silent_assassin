@@ -52,6 +52,7 @@ struct Options
     bool grass = false;
     bool aether_gi = false;
     bool hd_fonts = true;
+    bool controller = true;
     bool modern_controls = true;
     bool modern_inventory = true;
     bool modern_sneaking = true;
@@ -71,6 +72,7 @@ struct Options
     bool restored_rosary = true;
     bool poison_syringe = true;
     bool restored_disguises = true;
+    bool uncensored = true; // the 1.01 Gurdwara missions, when the player supplies them
     bool custom_textures = false; // the player's, from the textures folder
     bool save_textures = false;  // the game's own, as PNG files in the cache; HM2_SAVE_TEXTURES
     bool realistic_bullet_speed = true;
@@ -113,6 +115,8 @@ struct Game
     Options options;
     uint32_t last_native_pc = 0;
     const char* last_native_name = "";
+    bool allow_vulkan_retry = false;
+    std::atomic<bool> retry_vulkan = false;
     std::atomic<bool> quit = false;
 };
 

@@ -47,7 +47,7 @@ void main_cs(uint3 thread_id : SV_DispatchThreadID)
     float2 uv            = (float2(thread_id.xy) + 0.5f) / resolution;
     float3 pos           = get_position(depth, render_uv_to_screen_uv(uv));
     float  cam_dist      = length(pos - get_camera_position());
-    uint2  normal_packed = uint2(geometry[thread_id.xy].y, 0);
+    uint2  normal_packed = uint2(packed_normal(geometry[thread_id.xy].y), 0);
     float3 shading_n     = gbuffer_unpack_normal(normal_packed);
     bool   leaf          = rt_gi_leaf(normal_packed);
     float3 guide_n       = rt_gi_guide(normal_packed);

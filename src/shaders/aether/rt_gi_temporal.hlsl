@@ -55,7 +55,7 @@ void main_cs(uint3 thread_id : SV_DispatchThreadID)
     float2 screen_uv     = render_uv_to_screen_uv(uv);
     float3 pos           = get_position(depth, screen_uv);
     float  cam_dist      = length(pos - get_camera_position());
-    uint2  normal_packed = uint2(geometry[thread_id.xy].y, 0);
+    uint2  normal_packed = uint2(packed_normal(geometry[thread_id.xy].y), 0);
     bool   leaf          = rt_gi_leaf(normal_packed);
     float3 guide_n       = rt_gi_guide(normal_packed);
     float3 view_dir      = normalize(get_camera_position() - pos);
@@ -90,7 +90,7 @@ void main_cs(uint3 thread_id : SV_DispatchThreadID)
         if (nd <= 0.0f)
             continue;
 
-        uint2  npack = uint2(geometry[uint2(np)].y, 0);
+        uint2  npack = uint2(packed_normal(geometry[uint2(np)].y), 0);
         if (leaf != rt_gi_leaf(npack))
             continue;
         float3 nn = rt_gi_guide(npack);
@@ -164,7 +164,7 @@ void main_cs(uint3 thread_id : SV_DispatchThreadID)
             float pz         = linearize_depth(pd);
             float expected_z = linearize_depth(saturate(prev_cam.z));
             float rel_err    = abs(expected_z - pz) / max(expected_z, 0.1f);
-            uint2  prev_npack = uint2(old_geometry[thread_id.xy].y, 1);
+            uint2  prev_npack = uint2(packed_normal(old_geometry[thread_id.xy].y), 1);
             float3 prev_n     = rt_gi_guide(prev_npack);
             if (dot(prev_n, view_dir) < 0.0f)
             {
@@ -210,7 +210,7 @@ void main_cs(uint3 thread_id : SV_DispatchThreadID)
                 if (rel_err > grazing_tol)
                     continue;
 
-                uint2  prev_npack = uint2(old_geometry[uint2(tap_px)].y, 1);
+                uint2  prev_npack = uint2(packed_normal(old_geometry[uint2(tap_px)].y), 1);
                 if (leaf != rt_gi_leaf(prev_npack))
                     continue;
                 float3 prev_n = rt_gi_guide(prev_npack);
@@ -257,7 +257,7 @@ void main_cs(uint3 thread_id : SV_DispatchThreadID)
                     float rel_err = abs(expected_z - pz) / max(expected_z, 0.1f);
                     if (rel_err > grazing_tol)
                         continue;
-                    uint2  prev_npack = uint2(old_geometry[uint2(tap_px)].y, 1);
+                    uint2  prev_npack = uint2(packed_normal(old_geometry[uint2(tap_px)].y), 1);
                     if (leaf != rt_gi_leaf(prev_npack))
                         continue;
                     float3 prev_n = rt_gi_guide(prev_npack);
@@ -372,7 +372,7 @@ void main_cs(uint3 thread_id : SV_DispatchThreadID)
             float nd = read_depth(geometry[np]);
             if (nd <= 0.0f)
                 continue;
-            uint2  npack = uint2(geometry[uint2(np)].y, 0);
+            uint2  npack = uint2(packed_normal(geometry[uint2(np)].y), 0);
             if (leaf != rt_gi_leaf(npack))
                 continue;
             float3 nn = rt_gi_guide(npack);

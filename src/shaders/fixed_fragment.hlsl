@@ -39,7 +39,7 @@ cbuffer Fragment_uniforms : register(b0, space3)
     uint4 alpha[4];
     uint4 result[4];     // written register (1 current, 5 temporary), texture bound, scale and offset of a bump texture's brightness
     float4 bump[4];      // what a bump texture's two values add to the next stage's coordinates
-    uint4 scene;         // 1 for the HDR scene, 2 for a draw that multiplies it, material flags (1 physical, 2 height, 4 separate properties, 16 inventory, 8/32/64/128 tile mode, 256 world anchor), Surface_kind, index of the surface
+    uint4 scene;         // 1 for the HDR scene, 2 for a draw that multiplies it, material flags (1 physical, 2 height, 4 separate properties, 16 inventory, 8/32/64/128 tile mode, 256 world anchor, 65536 lit model), Surface_kind, index of the surface
     float4 impacts[16]; // matches marks_per_section
 };
 
@@ -499,5 +499,7 @@ Output main(Input input)
             written.specular.rgb = float3(widened(map.z, shaped), map.w, own.y);
         }
     }
+    if (scene.y & 65536)
+        written.geometry.y = mark_model(written.geometry.y);
     return written;
 }

@@ -97,6 +97,9 @@ struct Config
     std::function<std::vector<Field>()> restore;
     std::function<void(const std::vector<Field>&)> save;
     std::function<std::wstring(const std::vector<Field>&)> launch_command;
+    // An opt-in startup fallback. Only a game launch can request this, once per Play.
+    unsigned retry_launch_code = 0;
+    std::wstring retry_launch_command;
     // Optional offline work. Child stdout: PREPARATION_PROGRESS <done> <total> <label>.
     // total=0 is indeterminate. Cancellation signals Local\RecompilationPreparation-<pid>.
     std::function<std::wstring(const std::string&, const std::vector<Field>&)> action_command;

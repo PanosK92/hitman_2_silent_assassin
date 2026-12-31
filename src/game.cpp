@@ -1,4 +1,5 @@
 #include "game.h"
+#include "gpu.h"
 #include "release.h"
 #include "impacts.h"
 #include "camera.h"
@@ -15,6 +16,7 @@
 #include "seh.h"
 #include "textures.h"
 #include "threads.h"
+#include "uncensored.h"
 #include "wheel_clock.h"
 #include "x86_ops.h"
 #include <SDL3/SDL.h>
@@ -542,6 +544,7 @@ void game_thread_main()
         register_finish(page_table);
         register_gauntlet();
         gear_install(page_table);
+        uncensored_install(page_table);
         if (game->options.modern_inventory)
             wheel_clock_install(c, page_table);
         register_disguises(page_table);
@@ -588,7 +591,10 @@ void game_thread_main()
     if (!error.empty())
     {
         log_line("The game stopped: %s", error.c_str());
-        hitman::write_crash_report(error + "\n");
+        if (gpu_retry_vulkan(error.c_str()))
+            game->retry_vulkan = true;
+        else
+            hitman::write_crash_report(error + "\n");
     }
     game->quit = true;
 }
