@@ -186,12 +186,15 @@ void gpu_draw(const Gpu_draw& draw, const Gpu_mesh& mesh, uint32_t index_count =
 // A part of the level's geometry, in the world's space. The parts of one object follow each other.
 struct Gpu_occluder
 {
-    const Gpu_mesh* mesh; // null if it lets light through
+    const Gpu_mesh* mesh; // null if it casts no shadow or only the engine knows its shape
+    bool see_through;     // casts by the holes in its texture, once that is known
     float world[4][3];    // rotation, then position
     uint32_t object, vertices;
     float first[3]; // its first vertex, which tells the game's draws of it
 };
 void gpu_set_occluders(std::span<const Gpu_occluder> level);
+// Whether the engine has drawn this see-through part before, and so shown its texture.
+bool gpu_cut_known(uint32_t vertices, const float* first);
 // Fill one draw directly in this frame's buffers. Submit it before any other GPU operation.
 struct Gpu_geometry
 {

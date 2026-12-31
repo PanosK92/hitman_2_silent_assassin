@@ -322,9 +322,31 @@ std::vector<Caster> casters;
 // The level's solid geometry (see occluders.h), and what of it the picture leaves out: rooms behind portals the camera cannot
 // see through still keep the sun and the sky out of those it can.
 std::vector<Gpu_occluder> level_geometry;
+// How a see-through part of the level casts, as learned from the engine's own draw of it.
+struct Cut
+{
+    bool known = false, casts = false, solid = false;
+    const Gpu_texture* texture = nullptr;
+    SDL_GPUSampler* sampler = nullptr;
+    float least = 0;
+};
+using Shape = std::array<uint32_t, 4>; // its number of vertices and the first of them
+struct Shape_hash
+{
+    size_t operator()(const Shape& shape) const { return ((shape[1] * 31 + shape[2]) * 31 + shape[3]) * 31 + shape[0]; }
+};
+Shape shape_of(uint32_t vertices, const float* first)
+{
+    Shape shape = {vertices};
+    std::memcpy(&shape[1], first, 12);
+    return shape;
+}
+std::unordered_map<Shape, Cut, Shape_hash> cuts;
+uint32_t cuts_unknown = 0;
 struct Hidden_caster
 {
     const Gpu_mesh* mesh;
+    const Cut* cut;
     float view[16];
 };
 std::vector<Hidden_caster> hidden_casters;
@@ -1476,6 +1498,11 @@ uint32_t source_bucket(uint32_t vertices, const float* first)
     return (((bits[0] * 31 + bits[1]) * 31 + bits[2]) * 31 + vertices) * 2654435761u >> 20;
 }
 
+float dot3(const float* a, const float* b)
+{
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+
 // Finds the objects of the level that the picture does not hold. An object that it holds is drawn whole, and casts from there
 // with its generated or replaced surface.
 void find_hidden_casters(const Deferred& deferred)
@@ -1519,16 +1546,28 @@ void find_hidden_casters(const Deferred& deferred)
                 const Gpu_draw& draw = commands[chain[at - 1].first].draw;
                 if (draw.source_vertices != part.vertices || std::memcmp(draw.source_first, part.first, sizeof(part.first)))
                     continue;
+                // RenderD3D draws some layers a thousandth nearer the camera, to keep them on what is behind them.
+                const float* seen = draw.vertex.world_view;
+                const float away = dot3(view + 12, view + 12), nearer = away > 1 ? std::clamp(dot3(seen + 12, view + 12) / away, 0.998f, 1.0f) : 1;
                 drawn = true;
                 for (int i = 0; i < 16; ++i)
-                    drawn = drawn && std::abs(draw.vertex.world_view[i] - view[i]) < (i < 12 ? 0.002f : 0.5f);
+                    drawn = drawn && std::abs(seen[i] - view[i] * (i >= 12 && i < 15 ? nearer : 1)) < (i < 12 ? 0.002f : 0.5f);
             }
         }
         for (size_t i = first; i < last && !drawn; ++i)
         {
-            if (!level_geometry[i].mesh || !level_geometry[i].mesh->buffers)
+            const Gpu_occluder& part = level_geometry[i];
+            if (!part.mesh || !part.mesh->buffers)
                 continue;
-            hidden_casters.push_back({level_geometry[i].mesh});
+            const Cut* cut = nullptr;
+            if (part.see_through)
+            {
+                const auto known = cuts.find(shape_of(part.vertices, part.first));
+                if (known == cuts.end() || !known->second.casts)
+                    continue;
+                cut = &known->second;
+            }
+            hidden_casters.push_back({part.mesh, cut});
             std::copy_n(view, 16, hidden_casters.back().view);
         }
     }
@@ -1551,9 +1590,15 @@ void add_hidden_casters(const Deferred& deferred)
             const float length = mesh.high[i] - mesh.low[i];
             diagonal += (hidden.view[4 * i] * hidden.view[4 * i] + hidden.view[4 * i + 1] * hidden.view[4 * i + 1] + hidden.view[4 * i + 2] * hidden.view[4 * i + 2]) * length * length;
         }
-        if (diagonal < 650 * 650)
+        if (diagonal < 650 * 650 && (!hidden.cut || hidden.cut->solid))
             tiles |= tiles << shadow_cascades;
-        casters.push_back({mesh.buffers, hidden.view, mesh.first_vertex, mesh.first_index, (uint32_t)mesh.indices.size(), tiles, {}, 0});
+        Caster& caster = casters.emplace_back();
+        caster = {mesh.buffers, hidden.view, mesh.first_vertex, mesh.first_index, (uint32_t)mesh.indices.size(), tiles, {}, 0};
+        if (hidden.cut && hidden.cut->texture)
+        {
+            caster.source = {hidden.cut->texture->handle, hidden.cut->sampler};
+            caster.cut = hidden.cut->least;
+        }
     }
 }
 
@@ -1567,6 +1612,8 @@ void trace_hidden_casters(const Deferred& deferred)
     constexpr float reach = 6000;
     for (const Hidden_caster& hidden : hidden_casters)
     {
+        if (hidden.cut)
+            continue;
         const Gpu_mesh& mesh = *hidden.mesh;
         float distance = 0, radius = 0;
         for (int axis = 0; axis < 3; ++axis)
@@ -1592,6 +1639,28 @@ void trace_hidden_casters(const Deferred& deferred)
 }
 
 // Draws the solid world recorded so far into the shadow maps.
+float least_alpha(const Gpu_draw& draw, bool leaves)
+{
+    return std::max(draw.fragment.test[1], leaves ? 128u : 1u) / 255.0f;
+}
+
+void learn_cut(const Gpu_draw& draw, bool solid, bool leaves)
+{
+    const auto found = cuts.find(shape_of(draw.source_vertices, draw.source_first));
+    if (found == cuts.end() || found->second.casts)
+        return;
+    // The engine can draw a part in several layers, of which one casts.
+    Cut& cut = found->second;
+    cuts_unknown -= !cut.known;
+    cut = {true, solid || leaves, solid};
+    if (cut.casts && draw.textures[0] && (leaves || draw.fragment.test[0]))
+    {
+        cut.texture = draw.textures[0];
+        cut.sampler = sampler_of(draw.samplers[0]);
+        cut.least = least_alpha(draw, leaves);
+    }
+}
+
 void run_shadows(SDL_GPUCommandBuffer*& buffer, const Deferred& deferred)
 {
     SDL_GPUDepthStencilTargetInfo depth = {};
@@ -1646,9 +1715,15 @@ void run_shadows(SDL_GPUCommandBuffer*& buffer, const Deferred& deferred)
         // A blended grass verge is a ground transition. Only the blades
         // have a silhouette above the road.
         const bool leaves = lit && draw.fragment.scene[2] == surface_over && draw.pipeline.depth_write && !draw.grass;
+        if (cuts_unknown && draw.source_vertices && (lit || draw.deferred == &deferred) && !command.mesh && !(command.generated && draw.grass) && !command.clear && !command.light && !command.resolve && command.index_count)
+            learn_cut(draw, solid, leaves);
         if (command.clear || command.light || command.resolve || !command.index_count || (!solid && !leaves))
             continue;
         const float* view = draw.vertex.world_view;
+        // Falling snow and rain is made in front of the camera and moves along with it.
+        static constexpr float of_camera[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+        if (leaves && std::equal(view, view + 16, of_camera))
+            continue;
         const bool test = command.bounded && !command.generated && !view[3] && !view[7] && !view[11] && view[15] == 1;
         uint32_t tiles = 0;
         for (uint32_t map = 0; map < shadow_cascades; ++map)
@@ -1656,14 +1731,14 @@ void run_shadows(SDL_GPUCommandBuffer*& buffer, const Deferred& deferred)
                 tiles |= 1u << map;
         if (!tiles)
             continue;
-        if (solid && !command.generated && (draw.vertex.lighting.use[0] || command.compact))
+        if (solid && !command.generated && command.compact) // by size alone, as for those that the picture does not hold
             tiles |= tiles << shadow_cascades;
         Caster& caster = casters.emplace_back();
         caster = {buffers_of(command), view, command.first_vertex, command.first_index, command.index_count, tiles, {}, 0};
         if (draw.textures[0] && (leaves || draw.fragment.test[0]))
         {
             caster.source = {draw.textures[0]->handle, sampler_of(draw.samplers[0])};
-            caster.cut = std::max(draw.fragment.test[1], leaves ? 128u : 1u) / 255.0f;
+            caster.cut = least_alpha(draw, leaves);
         }
     }
     add_hidden_casters(deferred);
@@ -2099,11 +2174,6 @@ void view_change(const float* now, const float* before, float* change)
                 change[row * 4 + column] += inverse[row * 4 + i] * before[i * 4 + column];
         }
     }
-}
-
-float dot3(const float* a, const float* b)
-{
-    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 }
 
 // Transform current view coordinates into the previous camera's basis. Subtract the
@@ -3664,6 +3734,13 @@ void gpu_texture_release(Gpu_texture* texture)
         return;
     if (texture->parked)
         gpu_texture_release(texture->parked);
+    for (auto& [shape, cut] : cuts)
+    {
+        if (cut.texture != texture)
+            continue;
+        cut = {};
+        ++cuts_unknown;
+    }
     released.push_back(texture);
     if (texture->material)
         released.push_back(texture->material);
@@ -4525,7 +4602,16 @@ void gpu_set_occluders(std::span<const Gpu_occluder> level)
         return;
     // The meshes are about to go.
     hidden_casters.clear();
+    cuts.clear();
+    cuts_unknown = 0;
     finish_triangles();
+}
+
+bool gpu_cut_known(uint32_t vertices, const float* first)
+{
+    const auto [found, added] = cuts.try_emplace(shape_of(vertices, first));
+    cuts_unknown += added;
+    return found->second.known;
 }
 
 void gpu_choose(const Graphics_choice& choice)

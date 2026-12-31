@@ -11,6 +11,9 @@
 #include <cmath>
 #include <cstring>
 #include <unordered_map>
+#include <unordered_set>
+#include <utility>
+#include <vector>
 
 // HM2StickCamera follows the player. Cutscenes, the scope, binoculars and first person have cameras of their own, which
 // keep the original's angle and place.
@@ -57,7 +60,7 @@ template<uint32_t draw> uint32_t draw_window(Cpu& c)
 // RenderD3D.dll starts drawing a view with this method; the camera is its first argument.
 constexpr uint32_t start_view = 0x10017610;
 constexpr uint32_t start_view_slots[] = {0x10042308, 0x10042c40};
-constexpr uint32_t node = 8, node_position = 0x24, node_parent = 0x50; // of a camera; a node starts with its 3x3 rotation
+constexpr uint32_t node = 8, node_position = 0x24, node_parent = 0x50; // of a camera; a node starts with the images of its z, y and x
 
 Camera_view current_view;
 
@@ -73,7 +76,7 @@ Camera_view view_of(Cpu& c, uint32_t camera)
         {
             float carried[3];
             for (uint32_t i = 0; i < 3; ++i)
-                carried[i] = vector[0] * value(at + i * 4) + vector[1] * value(at + 12 + i * 4) + vector[2] * value(at + 24 + i * 4) + (place ? value(at + node_position + i * 4) : 0);
+                carried[i] = vector[0] * value(at + 24 + i * 4) + vector[1] * value(at + 12 + i * 4) + vector[2] * value(at + i * 4) + (place ? value(at + node_position + i * 4) : 0);
             std::copy(carried, carried + 3, vector);
         };
         for (float* axis : turn)
@@ -81,12 +84,12 @@ Camera_view view_of(Cpu& c, uint32_t camera)
         carry(view.position, true);
         view.known = true;
     }
-    for (int i = 0; i < 3; ++i)
+    // The renderer's world has x and z the other way around.
+    std::swap(view.position[0], view.position[2]);
+    for (int axis = 0; axis < 3; ++axis)
     {
-        // A camera looks along its own x, with z to the right.
-        view.axes[0][i] = turn[2][i];
-        view.axes[1][i] = turn[1][i];
-        view.axes[2][i] = turn[0][i];
+        for (int i = 0; i < 3; ++i)
+            view.axes[axis][i] = turn[axis][2 - i];
     }
     return view;
 }
@@ -104,16 +107,30 @@ uint32_t start_view_watched(Cpu& c)
 // distance inwards, across, up and ahead of the camera, and a list holds the numbers of those that count.
 constexpr uint32_t draw_level = 0x00433990;
 constexpr uint32_t draw_level_slots[] = {0x0063e7a0, 0x00651e38, 0x00652198, 0x006524e8, 0x00652ab8};
-constexpr uint32_t plane_count = 0x78, plane_list = 0x7c, planes = 0xac, most_planes = 8;
+constexpr uint32_t own_root = 0x1c, plane_count = 0x78, plane_list = 0x7c, planes = 0xac, most_planes = 8;
+
+// Methods of RenderD3D.dll: the end of a view, and the drawing of a node's model as it is and in a pose.
+constexpr uint32_t end_view = 0x10017b80, draw_model = 0x100175d0, draw_pose = 0x10017590;
+constexpr uint32_t end_view_slots[] = {0x1004230c, 0x10042c44};
+constexpr uint32_t draw_model_slots[] = {0x10042454, 0x10042d8c}, draw_pose_slots[] = {0x10042458, 0x10042d90};
+constexpr uint32_t draw_node = 0x005bcaf0;
+uint32_t level_camera = 0; // while it draws the level
+std::vector<uint32_t> level_planes; // the numbers of those of its view, before it is stretched
+float level_light[3];               // the way the light falls, across, up and ahead of it
+std::unordered_set<uint32_t> drawn_nodes; // of the level
 
 // Something outside the view can still throw its shadow into it. The view stretched towards the light holds everything that
 // does: it is the view without the planes that lie on the light's side.
 uint32_t draw_level_with_casters(Cpu& c)
 {
     const uint32_t self = c.r[1], count = c.rd32(self + plane_count);
+    // The camera of the interface draws a tree of its own, in which nothing casts.
+    if (c.rd32(self + own_root))
+        return ret_stdcall(c, call_guest(draw_level, {arg(c, 0)}, true), 1);
     float light[3];
     uint32_t list[most_planes], kept = 0;
     const bool stretch = count <= most_planes && gpu_shadow_light(light);
+    level_planes.clear();
     if (stretch)
     {
         const Camera_view view = view_of(c, self);
@@ -123,9 +140,12 @@ uint32_t draw_level_with_casters(Cpu& c)
             for (int axis = 0; axis < 3; ++axis)
                 to_light[axis] -= light[i] * view.axes[axis][i];
         }
+        for (int axis = 0; axis < 3; ++axis)
+            level_light[axis] = -to_light[axis];
         for (uint32_t i = 0; i < count; ++i)
         {
             list[i] = c.rd32(self + plane_list + i * 4);
+            level_planes.push_back(list[i]);
             float towards = 0;
             for (uint32_t k = 0; k < 3; ++k)
                 towards += std::bit_cast<float>(c.rd32(self + planes + list[i] * 16 + k * 4)) * to_light[k];
@@ -135,8 +155,11 @@ uint32_t draw_level_with_casters(Cpu& c)
         c.wr32(self + plane_count, kept);
     }
     occluders_collect(c);
+    level_camera = self;
+    drawn_nodes.clear();
     c.r[1] = self;
     const uint32_t result = call_guest(draw_level, {arg(c, 0)}, true);
+    level_camera = 0;
     if (stretch)
     {
         for (uint32_t i = 0; i < count; ++i)
@@ -144,6 +167,91 @@ uint32_t draw_level_with_casters(Cpu& c)
         c.wr32(self + plane_count, count);
     }
     return ret_stdcall(c, result, 1);
+}
+
+// Bodies take their pose as the game draws them. Have it draw those that it passed over in rooms out of sight as well, as it
+// does what a camera carries with it (0x42e820). Walls hide them in the picture. Each costs a tenth of a millisecond, so only
+// those near enough to notice, whose shadow can fall into the view: it is short, as they stand on something.
+void draw_passed_over(Cpu& c, uint32_t camera, uint32_t renderer)
+{
+    struct Pending
+    {
+        const Posed_occluder* object;
+        float at[3];
+    };
+    static std::vector<Pending> pending;
+    pending.clear();
+    constexpr float reach = 6000, shadow_length = 1500;
+    const Camera_view view = view_of(c, camera);
+    for (const Posed_occluder& object : occluders_posed())
+    {
+        if (drawn_nodes.contains(object.node))
+            continue;
+        Pending one = {&object, {}};
+        float centre[3] = {};
+        for (int axis = 0; axis < 3; ++axis)
+        {
+            for (int i = 0; i < 3; ++i)
+            {
+                one.at[axis] += (object.position[i] - view.position[i]) * view.axes[axis][i];
+                centre[axis] += (object.centre[i] - view.position[i]) * view.axes[axis][i];
+            }
+        }
+        bool inside = object.anywhere || std::hypot(centre[0], centre[1], centre[2]) - object.radius < reach;
+        for (size_t i = 0; i < level_planes.size() && inside && !object.anywhere; ++i)
+        {
+            const uint32_t plane = camera + planes + level_planes[i] * 16;
+            float distance = c.rdf32(plane + 12), nearer = 0;
+            for (uint32_t k = 0; k < 3; ++k)
+            {
+                distance += centre[k] * c.rdf32(plane + k * 4);
+                nearer += level_light[k] * c.rdf32(plane + k * 4) * shadow_length;
+            }
+            inside = distance + std::max(nearer, 0.0f) >= -object.radius;
+        }
+        if (inside)
+            pending.push_back(one);
+    }
+    const uint32_t stack = c.r[4], turn = stack - 48, position = stack - 12;
+    c.r[4] = turn;
+    for (const Pending& one : pending)
+    {
+        // The images of z, y and x, as in a node.
+        for (uint32_t i = 0; i < 9; ++i)
+        {
+            const float* from = one.object->turn + (2 - i / 3) * 3;
+            const float* axis = view.axes[i % 3];
+            c.wrf32(turn + i * 4, from[0] * axis[0] + from[1] * axis[1] + from[2] * axis[2]);
+        }
+        for (uint32_t i = 0; i < 3; ++i)
+            c.wrf32(position + i * 4, one.at[i]);
+        c.r[1] = one.object->node;
+        call_guest(draw_node, {renderer, camera, turn, position, 0}, true);
+    }
+    c.r[4] = stack;
+}
+
+uint32_t draw_model_watched(Cpu& c)
+{
+    if (level_camera)
+        drawn_nodes.insert(arg(c, 0));
+    return ret_stdcall(c, call_guest(draw_model, {arg(c, 0), arg(c, 1), arg(c, 2)}, true), 3);
+}
+
+uint32_t draw_pose_watched(Cpu& c)
+{
+    if (level_camera)
+        drawn_nodes.insert(arg(c, 0));
+    return ret_stdcall(c, call_guest(draw_pose, {arg(c, 0), arg(c, 1), arg(c, 2), arg(c, 3)}, true), 4);
+}
+
+uint32_t end_view_watched(Cpu& c)
+{
+    const uint32_t renderer = c.r[1];
+    if (level_camera)
+        draw_passed_over(c, std::exchange(level_camera, 0), renderer);
+    c.r[1] = renderer;
+    return ret_stdcall(c, call_guest(end_view, {}, true), 0);
 }
 
 float degrees_of(uint32_t radians)
@@ -813,6 +921,12 @@ void camera_watch_views(Cpu& c)
 {
     for (const uint32_t slot : start_view_slots)
         replace_method(c, slot, start_view, "View: start", start_view_watched);
+    for (const uint32_t slot : end_view_slots)
+        replace_method(c, slot, end_view, "View: end", end_view_watched);
+    for (const uint32_t slot : draw_model_slots)
+        replace_method(c, slot, draw_model, "View: draw a model", draw_model_watched);
+    for (const uint32_t slot : draw_pose_slots)
+        replace_method(c, slot, draw_pose, "View: draw a body", draw_pose_watched);
 }
 
 void camera_install(Cpu& c)
