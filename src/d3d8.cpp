@@ -147,6 +147,8 @@ uint32_t material_limit()
     return UINT32_MAX;
 }
 
+enum class Screen_art { none, loading, briefing, portrait, logo };
+
 struct Texture : Com_object
 {
     std::shared_ptr<int> lifetime;
@@ -157,6 +159,8 @@ struct Texture : Com_object
     std::string pending_name;
     bool hd_ui = false;
     int menu_anchor = 0;
+    Screen_art picture = Screen_art::none;
+    Gpu_texture* artwork = nullptr;
     bool pointer = false;
     float tessellation = -1;
     bool grass = false;
@@ -168,7 +172,9 @@ struct Texture : Com_object
     {
         lifetime.reset();
         gpu_texture_release(gpu);
+        gpu_texture_release(artwork);
         gpu = nullptr;
+        artwork = nullptr;
         replacement.reset();
         if (!pending_name.empty())
         {
@@ -186,7 +192,7 @@ struct Texture : Com_object
 
 struct Surface : Com_object
 {
-    float scale[2] = {1, 1}; // pixels of the picture for each of the game's
+    double scale[2] = {1, 1}; // keep full-target viewport edges exact before conversion to float
     Texture* texture = nullptr; // set for a texture's level
     uint32_t level = 0;
     Image own;
@@ -900,8 +906,8 @@ Surface* create_target(uint32_t format, uint32_t width, uint32_t height, bool sc
     const Options& options = game->options;
     if ((int)width == options.width && (int)height == options.height)
     {
-        surface->scale[0] = (float)options.draw_width / width;
-        surface->scale[1] = (float)options.draw_height / height;
+        surface->scale[0] = (double)options.draw_width / width;
+        surface->scale[1] = (double)options.draw_height / height;
         width = (uint32_t)options.draw_width;
         height = (uint32_t)options.draw_height;
     }
@@ -1551,8 +1557,95 @@ void survey_log()
     survey.clear();
 }
 
+// 0x549f40 stretches the 800 x 600 loading picture to the viewport. LaptopBriefing
+// centres an unscaled 640 x 480 picture instead. Fit both to the full output height.
+float picture_fraction(const Gpu_draw& draw)
+{
+    return (4.f / 3.f) * draw.viewport[3] / draw.viewport[2];
+}
+
+void fit_picture(Gpu_draw& draw, Screen_art picture)
+{
+    const float width = draw.vertex.viewport[2], height = draw.vertex.viewport[3];
+    const bool load_screen = picture == Screen_art::loading;
+    const float sx = load_screen ? width / 800 : 1, sy = load_screen ? height / 600 : 1;
+    const float x = picture_fraction(draw) * (load_screen ? 1 : width / 640);
+    const float y = load_screen ? 1 : height / 480;
+    auto* projection = draw.vertex.projection;
+    projection[0] *= x;
+    projection[5] *= y;
+    // Sprite centres are one guest pixel up and left, plus half the change in
+    // sprite scale. Account for the D3D8 half-pixel added by fixed_vertex too.
+    projection[8] += ((3 - sx) * x - 1) / width;
+    projection[9] -= ((3 - sy) * y - 1) / height;
+}
+
+// Draw the full-resolution artwork once per layer, at the position of its first tile
+// in the game's draw order. Keep live effects, text and buttons in their own passes.
+void draw_panel(Gpu_draw draw, Gpu_texture* art, float x, float y, float w, float h, float left = 0, float right = 1)
+{
+    draw.textures[0] = art;
+    auto& sampler = draw.samplers[0];
+    sampler.address_u = sampler.address_v = 3;
+    sampler.minify = sampler.magnify = sampler.mip = 2;
+    draw.vertex.mode[0] = 1;
+    draw.vertex.coordinates[0][2] = 0;
+    draw.pipeline.cull = 1;
+    const auto geometry = gpu_allocate(4, 6);
+    for (int i = 0; i < 4; ++i)
+    {
+        auto& vertex = geometry.vertices[i];
+        vertex = {};
+        vertex.position[0] = x + (i & 1 ? w : 0) - .5f;
+        vertex.position[1] = y + (i & 2 ? h : 0) - .5f;
+        vertex.uv[0][0] = i & 1 ? right : left;
+        vertex.uv[0][1] = i & 2 ? 1.f : 0.f;
+    }
+    constexpr uint32_t indices[] = {0, 1, 2, 2, 1, 3};
+    std::copy_n(indices, 6, geometry.indices.begin());
+    gpu_submit(draw, geometry, 0);
+}
+
+// Return true when an entire layer replaces the tiled sprite. On the mission
+// screens we still draw the original sprite in the centre.
+bool draw_picture(Cpu& c, Gpu_draw& draw, const Texture& tile, uint32_t sprite)
+{
+    const float width = draw.vertex.viewport[2], height = draw.vertex.viewport[3];
+    const float unit = width * picture_fraction(draw) / 640;
+    if (tile.picture == Screen_art::portrait || tile.picture == Screen_art::logo)
+    {
+        // The white left margin of the portrait extends to fill any extra space.
+        if (tile.artwork && tile.picture == Screen_art::portrait)
+            draw_panel(draw, tile.artwork, 0, 0, width, height, 1 - width / (288 * unit));
+        else if (tile.artwork)
+            draw_panel(draw, tile.artwork, 0, 16 * height / 480, 432 * unit, 144 * height / 480);
+        return true;
+    }
+
+    fit_picture(draw, tile.picture);
+    if (tile.artwork)
+    {
+        // Each half is 384 x 600. Stop at its last texel centre to keep the
+        // bilinear filter from picking up the opposite side across the join.
+        const float extent = 320 * unit, panel = extent * 384 / 400;
+        draw_panel(draw, tile.artwork, width * .5f - extent - panel, 0, panel, height, 0, .5f - .5f / 768);
+        draw_panel(draw, tile.artwork, width * .5f + extent, 0, panel, height, .5f + .5f / 768, 1);
+    }
+    // RenderD3D 0x10009fbe adds half a source texel. The last row and column
+    // of partial tiles border black padding. Filter only within their UV bounds.
+    draw.samplers[0].address_u = draw.samplers[0].address_v = 3;
+    const auto& level = tile.levels.front();
+    const float w = c.rdf32(sprite + 2 * 36 + 28) * level.width, h = c.rdf32(sprite + 32) * level.height;
+    auto* uv = draw.vertex.texture_transform[0];
+    std::fill_n(uv, 16, 0.f);
+    uv[0] = w > 0 && w < level.width - 1 ? (w - .5f) / w : 1;
+    uv[5] = h > 0 && h < level.height - 1 ? (h - .5f) / h : 1;
+    draw.vertex.coordinates[0][2] = 2;
+    return false;
+}
+
 // The bound attachments, viewport, uniforms and pipeline of the current state.
-Gpu_draw prepare_draw(Cpu& c, uint32_t fvf, uint32_t primitive)
+Gpu_draw prepare_draw(Cpu& c, uint32_t fvf, uint32_t primitive, const Texture** picture = nullptr)
 {
     Gpu_draw draw;
     std::memset(&draw.vertex, 0, sizeof(draw.vertex));
@@ -1567,7 +1660,7 @@ Gpu_draw prepare_draw(Cpu& c, uint32_t fvf, uint32_t primitive)
     for (int i = 0; i < 4; ++i)
     {
         draw.vertex.viewport[i] = (float)viewport[i];
-        draw.viewport[i] = viewport[i] * device->target->scale[i & 1];
+        draw.viewport[i] = (float)(viewport[i] * device->target->scale[i & 1]);
     }
     draw.viewport[4] = as_float(viewport[4]);
     draw.viewport[5] = as_float(viewport[5]);
@@ -1718,6 +1811,8 @@ Gpu_draw prepare_draw(Cpu& c, uint32_t fvf, uint32_t primitive)
             hd_ui = texture->hd_ui;
             if (!stage)
             {
+                if (picture && texture->picture != Screen_art::none)
+                    *picture = texture;
                 pointer_drawn |= texture->pointer;
                 if (texture->pointer && host_pointer_outside())
                     pipeline.colour_write = 0;
@@ -1981,8 +2076,12 @@ uint32_t draw_indexed(Cpu& c, uint32_t primitive, uint32_t first, uint32_t verte
             fatal("A Direct3D index points outside its declared vertices");
         return index;
     };
-    auto draw = prepare_draw(c, fvf, primitive);
     const uint32_t start = vertices + first * stride;
+    const bool sprite = fvf == 0x152 && stride == 36 && vertex_count >= 4 && c.rd32(c.r[4]) == 0x10009fc4;
+    const Texture* picture = nullptr;
+    auto draw = prepare_draw(c, fvf, primitive, sprite ? &picture : nullptr);
+    if (picture && draw_picture(c, draw, *picture, start))
+        return S_OK;
     if (fvf == 0x152 && stride == 36)
     {
         draw.source_vertices = vertex_count;
@@ -2054,6 +2153,10 @@ uint32_t draw_indexed(Cpu& c, uint32_t primitive, uint32_t first, uint32_t verte
             list_indices(primitive, count, geometry.indices, corner);
         read_vertices(c, fvf, start, stride, geometry.vertices);
     }
+    // 0x42159d asks RenderD3D to fill the progress bar independently of its
+    // painted outline. Its untextured quad is already in clip coordinates.
+    if (c.rd32(c.r[4]) == 0x100061ab && vertex_count == 4 && !draw.textures[0] && geometry.vertices.front().diffuse == 0xff7f0000)
+        draw.vertex.projection[0] *= picture_fraction(draw);
     if (animations_collecting() && c.rd32(c.r[4]) == 0x1000907d && primitive == 5 && fvf == 0x152 &&
         stride == 36 && draw.pipeline.depth_write && draw.pipeline.depth_test && !draw.pipeline.blend && !impacts_section(start))
         animations_surface(geometry, cached, draw.vertex.world_view);
@@ -2128,8 +2231,8 @@ uint32_t device_clear(Cpu& c)
     draw.depth = depth;
     draw.vertex.viewport[2] = (float)image.width;
     draw.vertex.viewport[3] = (float)image.height;
-    draw.viewport[2] = image.width * device->target->scale[0];
-    draw.viewport[3] = image.height * device->target->scale[1];
+    draw.viewport[2] = (float)(image.width * device->target->scale[0]);
+    draw.viewport[3] = (float)(image.height * device->target->scale[1]);
     draw.viewport[5] = 1;
     draw.pipeline.cull = 1;
     draw.pipeline.colour_write = flags & 1 ? 0xf : 0;
@@ -2217,17 +2320,26 @@ void d3d8_name_texture(Cpu& c, uint32_t guest, const std::string& name)
         material_budget = game->options.custom_textures ? gpu_texture_budget() : UINT64_MAX;
     }
     upload_original(c, texture);
-    // MainMenu's 640 x 480 page holds the red insignia in three tiles on the
-    // left and 47 on the right. The lettering is a separate transparent layer.
-    if (name.starts_with("MainScreen_Logo_01#") || name == "Fonts\\COPRGTB.TTF-12#13")
+    // RenderD3D 0x10011550 names each tile. Only tile zero owns the new artwork.
+    if (name.starts_with("MissionBriefing_Background#"))
+        texture->picture = Screen_art::briefing;
+    else if (name.find("_LoadPicture#") != std::string::npos)
+        texture->picture = Screen_art::loading;
+    else if (name.starts_with("MainMenu_Background_640x480#"))
+        texture->picture = Screen_art::portrait;
+    else if (name.starts_with("MainScreen_Logo_01#"))
+        texture->picture = Screen_art::logo;
+    if (name.ends_with("#0") && texture->picture != Screen_art::none)
+    {
+        if (texture->picture == Screen_art::portrait || texture->picture == Screen_art::logo)
+            texture->artwork = texture_artwork(texture->picture == Screen_art::logo ? "MENU_LOGO" : "MENU_PORTRAIT", true);
+        else if (game->options.draw_width * 3 > game->options.draw_height * 4)
+            texture->artwork = texture_artwork(name.substr(0, name.size() - 2), false);
+    }
+    if (name == "Fonts\\COPRGTB.TTF-12#13")
         texture->menu_anchor = -1;
     else if (name == "H2_FX_Screen_01a" || name == "H2_FX_Screen_02a")
         texture->menu_anchor = 1;
-    else if (name.starts_with("MainMenu_Background_640x480#"))
-    {
-        const auto tile = name.substr(name.find('#') + 1);
-        texture->menu_anchor = tile == "0" || tile == "1" || tile == "15" ? -1 : 1;
-    }
     texture->painted_shadow = texture_is_shadow(name);
     if (texture->painted_shadow)
         gpu_texture_painted_shadow(texture->gpu);
@@ -2238,6 +2350,8 @@ void d3d8_name_texture(Cpu& c, uint32_t guest, const std::string& name)
     texture->grass = image.memory && texture_grass_candidate(name) && texture_is_grass(image.format, image.width, image.height, upload_data(c, image));
     if (game->options.save_textures && image.memory)
         texture_save(name, image.format, image.width, image.height, upload_data(c, image));
+    if (texture->picture == Screen_art::portrait || texture->picture == Screen_art::logo)
+        return;
     if (name == "H2_MousePointer_02_Backlight#0" || name == "H2_MousePointer_02_Border#0")
     {
         texture->pointer = true;
@@ -2340,8 +2454,8 @@ void d3d8_enter_scene(Cpu& c, const std::string& file)
             continue;
         surface->own.width = (uint32_t)width;
         surface->own.height = (uint32_t)height;
-        surface->scale[0] = (float)options.draw_width / width;
-        surface->scale[1] = (float)options.draw_height / height;
+        surface->scale[0] = (double)options.draw_width / width;
+        surface->scale[1] = (double)options.draw_height / height;
     }
     options.width = width;
     options.height = height;

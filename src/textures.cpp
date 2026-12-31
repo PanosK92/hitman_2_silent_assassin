@@ -16,6 +16,7 @@
 #include <sstream>
 #include <thread>
 #include <unordered_map>
+#include <windows.h>
 
 namespace
 {
@@ -100,12 +101,14 @@ void run_later(std::function<void()> work, bool background = false)
 
 // Scalar maps only need the green channel. Avoid expanding them to a second
 // RGBA surface and then copying that whole surface into another allocation.
-std::vector<uint8_t> read_picture(const std::filesystem::path& path, uint32_t& width, uint32_t& height, bool scalar = false)
+std::vector<uint8_t> picture_pixels(SDL_Surface* surface, uint32_t& width, uint32_t& height, bool scalar)
 {
-    std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> image(SDL_LoadPNG(path.u8string().c_str()), SDL_DestroySurface);
-    if (!image || (uint32_t)std::max(image->w, image->h) > largest_side)
+    std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> image(surface, SDL_DestroySurface);
+    if (!image)
+        return {};
+    if ((uint32_t)std::max(image->w, image->h) > largest_side)
     {
-        log_line("Texture %s could not be used: %s", path.u8string().c_str(), image ? "larger than 16384" : SDL_GetError());
+        SDL_SetError("Texture larger than %u", largest_side);
         return {};
     }
     width = (uint32_t)image->w;
@@ -132,6 +135,14 @@ std::vector<uint8_t> read_picture(const std::filesystem::path& path, uint32_t& w
     else if (!SDL_ConvertPixels(image->w, image->h, image->format, image->pixels, image->pitch,
                                 SDL_PIXELFORMAT_ARGB8888, pixels.data(), image->w * 4))
         return {};
+    return pixels;
+}
+
+std::vector<uint8_t> read_picture(const std::filesystem::path& path, uint32_t& width, uint32_t& height, bool scalar = false)
+{
+    auto pixels = picture_pixels(SDL_LoadPNG(path.u8string().c_str()), width, height, scalar);
+    if (pixels.empty())
+        log_line("Texture %s could not be used: %s", path.u8string().c_str(), SDL_GetError());
     return pixels;
 }
 
@@ -383,6 +394,25 @@ uint32_t texture_created(Cpu& c)
     d3d8_name_texture(c, c.rd32(record + record_texture), reinterpret_cast<const char*>(c.host(name)));
     return ret_stdcall(c, result, 2);
 }
+}
+
+Gpu_texture* texture_artwork(std::string name, bool mipmaps)
+{
+    std::replace(name.begin(), name.end(), '-', '_');
+    const HRSRC resource = FindResourceA(nullptr, name.c_str(), MAKEINTRESOURCEA(10));
+    const HGLOBAL data = resource ? LoadResource(nullptr, resource) : nullptr;
+    if (!data)
+        fatal("Missing artwork for %s", name.c_str());
+    Texture_file file;
+    auto* stream = SDL_IOFromConstMem(LockResource(data), SizeofResource(nullptr, resource));
+    auto pixels = picture_pixels(SDL_LoadPNG_IO(stream, true), file.width, file.height, false);
+    if (pixels.empty())
+        fatal("Cannot decode artwork for %s: %s", name.c_str(), SDL_GetError());
+    if (mipmaps)
+        file.levels = with_levels(std::move(pixels), file.width, file.height);
+    else
+        file.levels.push_back(std::move(pixels));
+    return upload_override(file);
 }
 
 std::shared_ptr<Texture_file> texture_ui(std::vector<uint8_t> pixels, uint32_t side)

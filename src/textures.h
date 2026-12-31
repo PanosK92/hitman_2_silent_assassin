@@ -54,4 +54,5 @@ void texture_save(const std::string& name, uint32_t format, uint32_t width, uint
 
 std::shared_ptr<Texture_file> model_material(const std::filesystem::path& base);
 struct Gpu_texture;
+Gpu_texture* texture_artwork(std::string name, bool mipmaps);
 Gpu_texture* upload_override(Texture_file& file, bool model = false);

@@ -10,7 +10,7 @@
 
 Most of these are options in the launcher, so you can mix the original game with the changes you like.
 
-- **Modern display.** 4K, HDR, 21:9 widescreen, an adjustable field of view and sharp menus, text and cursor.
+- **Modern display.** 4K, HDR, an adjustable field of view and sharp menus, text and cursor. [Widescreen support](#widescreen) extends to the artwork on loading screens and mission briefings, up to 21:9.
 - **Advanced renderer.** Real-time shadows, volumetric light, path traced bounce light, motion blur, 3D grass and characters lit by the lamps around them.
 - **Upscaling and frame generation.** DLSS, FSR and XeSS for higher frame rates and smoother motion.
 - **Direct3D 12 and Vulkan.** If Direct3D 12 fails as the game starts, the launcher tries again with Vulkan.
@@ -35,7 +35,7 @@ You need Windows x64, Direct3D 12 or Vulkan and your own copy of the [English St
 2. **Open the recompilation.** [Download `hitman_2_silent_assassin_windows.exe`](https://github.com/PanosK92/hitman_2_silent_assassin/releases/latest/download/hitman_2_silent_assassin_windows.exe). Run it from its own writable folder, separate from the Steam installation.
 3. **Check the game path and press Play.** The launcher looks for the Steam installation. If the path is blank, select `hitman2.exe` in the original game folder. Choose your settings and press Play.
 
-The launcher and runtime libraries come in one executable. The executable does not include the remastered weapons, replacement textures or other optional assets shown here. The launcher checks GitHub for updates. If you accept one, it verifies the SHA-256 checksum, installs the update and restarts.
+One executable includes the launcher, runtime libraries, new main menu artwork and widescreen extensions. The optional weapon, scenery and texture packs are separate downloads. The launcher checks GitHub for updates. If you accept one, it verifies the SHA-256 checksum, installs the update and restarts.
 
 ### Optional downloads
 
@@ -93,6 +93,24 @@ The first launch needs Steam's 32-bit `Steam.dll` in the Proton prefix to verify
 The original Windows game ran on 32-bit x86 processors. I translated its instructions into C++ ahead of time and compiled them into a 64-bit executable. The original code still drives mission scripts, guard patrols and campaign progression.
 
 A new platform layer handles rendering, sound and input through SDL3. The launcher lets you choose which changes to use. You can keep the original lighting and use the new controls, or switch on the advanced renderer and keep the original controls.
+
+## Widescreen
+
+**Choose 16:10, 16:9 or 21:9 in the launcher and the game adjusts automatically.** There’s no extra switch or texture pack to install. At 4:3 you see the original framing.
+
+I used AI to extend both sides of all 20 loading pictures and the mission briefing background. The centre comes from your copy of the game. It fills the screen from top to bottom and keeps its proportions. Wider screens reveal more of the scene on either side.
+
+- **Loading screens.** The artwork meets cleanly at the old 4:3 edges. The red progress bar fills inside its painted frame.
+- **Mission briefings.** The briefing, objectives and Quit sit on the left. Additional Files and Continue sit on the right. Missions stays centred. The clickable areas move with the buttons.
+- **Main menu.** I replaced the old upscale with a redrawn logo and a new high-resolution portrait of 47. Both appear at every aspect ratio, with the original animated smoke.
+
+[Drag the divider on the project page](https://panoskarabelas.com/ports/hitman-2-silent-assassin/#widescreen) or open any screenshot below at full size.
+
+| Before | After |
+| --- | --- |
+| [![Anathema loading screen stretched to 21:9](docs/media/widescreen-loading-before.png)](docs/media/widescreen-loading-before.png) | [![Anathema loading screen with an extended desk at 21:9](docs/media/widescreen-loading-after.png)](docs/media/widescreen-loading-after.png) |
+| [![St. Petersburg Stakeout briefing surrounded by black borders at 21:9](docs/media/widescreen-briefing-before.png)](docs/media/widescreen-briefing-before.png) | [![Full-height briefing with controls at the edges at 21:9](docs/media/widescreen-briefing-after.png)](docs/media/widescreen-briefing-after.png) |
+| [![Main menu with the previous upscale at 2560 × 1440](docs/media/widescreen-menu-before.png)](docs/media/widescreen-menu-before.png) | [![Main menu with the redrawn logo and portrait at 2560 × 1440](docs/media/widescreen-menu-after.png)](docs/media/widescreen-menu-after.png) |
 
 ## Graphics
 
@@ -200,16 +218,19 @@ Choose **Open crash folder**. Review the `.txt` report and `.dmp` memory dump wi
 
 ## Building from source
 
-For a Windows x64 build you need the English Steam release (v1.02), Visual Studio 2026 with Desktop development with C++ and the x86 and x64 MSVC tools, CMake, the Windows SDK and the Vulkan SDK. Use Python 3.13 with Capstone 5.0.7 and Unicorn 2.1.4. You also need the patched SDL 3.4.18 development package in `.local/SDL3-3.4.18`. Put the official development package there and run `tools/build_sdl.ps1` to patch its DLL. Players only need the release executable and their Steam installation.
+To compile the Windows x64 version, install the English Steam release (v1.02) and keep Steam running.
 
-With Steam running, open PowerShell in this checkout and run the following commands.
+1. Install Visual Studio 2026 with **Desktop development with C++**, the x86 and x64 MSVC tools and the Windows SDK. Install CMake with Visual Studio 2026 support, the Vulkan SDK and Python 3.13. Make sure `cmake`, `python` and `py` are on your PATH.
+2. Clone this repository. Extract the [SDL 3.4.18 development package for Visual C++](https://github.com/libsdl-org/SDL/releases/tag/release-3.4.18) under `.local/` in the checkout. Check that `.local/SDL3-3.4.18/lib/x64/SDL3.dll` exists.
+3. Open PowerShell at the repository root and run these commands.
 
 ```powershell
 py -3.13 -m pip install capstone==5.0.7 unicorn==2.1.4
+./tools/build_sdl.ps1
 ./tools/build.ps1
 ```
 
-The preparation step reads your install and generates local inputs under `original/`. The build writes the executable to `../binaries/`. Keep the original files and generated translations private.
+The first script builds and installs the patched SDL library in the development package. The second prepares local inputs from your Steam installation under `original/` and builds `../binaries/hitman_2_silent_assassin.exe`. For subsequent builds, run `./tools/build.ps1` alone. Keep the original files and generated translations private.
 
 ### Releases
 
