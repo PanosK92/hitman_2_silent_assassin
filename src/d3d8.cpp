@@ -2760,6 +2760,10 @@ static void expand_points(Cpu& c, uint32_t count)
     c.wr32(sp + 0x98, dst);
 }
 
+#ifdef __GNUC__
+#pragma GCC push_options
+#pragma GCC target("avx")
+#endif
 // Eight points at a time. The interpolation repeats every rounded step of the game, less the ones whose operands make them
 // exact no-ops: most volumes are upright boxes. A plane is tested in single precision with a bound on its error, and in the
 // game's double precision when a point is closer to it than that.
@@ -2931,6 +2935,9 @@ __declspec(noinline) static void expand_points_avx(Cpu& c, uint32_t count)
     if (count != wide)
         expand_points<double>(c, count - wide);
 }
+#ifdef __GNUC__
+#pragma GCC pop_options
+#endif
 
 uint32_t page_1001a000(Cpu& c, uint32_t pc);
 

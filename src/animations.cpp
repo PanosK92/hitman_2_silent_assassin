@@ -177,7 +177,7 @@ void align_feet(Cpu& c, uint32_t player, uint32_t palette)
     if (!palette || !model || !count || count > 96 || c.rd8(player + 0x11ee) || c.rd32(player + 0x11f0) != 3 ||
         !(c.rdf32(player + 0xd72) > 0) || camera_flight_protected())
     {
-        state = {};
+        state = State();
         return;
     }
 
@@ -196,7 +196,7 @@ void align_feet(Cpu& c, uint32_t player, uint32_t palette)
     const uint32_t now = c.rd32(c.rd32(0x6a6c5c) + 0x38);
     if (state.model != model || now - state.time > 250 || length(world.r[3] - state.root) > 90)
     {
-        state = {};
+        state = State();
         state.time = now;
         state.model = model;
         active->count = 0;
@@ -281,7 +281,7 @@ void animations_install(Cpu& c)
 
 void animations_reset()
 {
-    state = {};
+    state = State();
     active->count = pending->count = 0;
     collect = refresh = false;
 }

@@ -11,6 +11,7 @@ Writes original/hitman2_unpacked.exe (the unpacked program as an ordinary PE, fo
 original/hitman2_imports.json (the entry point and every import slot with its DLL and function).
 """
 import argparse
+import ctypes
 import hashlib
 import json
 import re
@@ -18,7 +19,7 @@ import shutil
 import os
 import struct
 import subprocess
-import winreg
+import sys
 from pathlib import Path
 
 import unicorn
@@ -41,7 +42,49 @@ SECTIONS = [(b".text", 0x001000, 0x239000, 0x60000020), (b".rdata", 0x239000, 0x
 SOURCE = Path(__file__).resolve().parent.parent
 
 
+def linux_steam_folders():
+    """Every Steam client of this user: Valve's package, then Debian's, Flatpak and Snap."""
+    names = [".steam/steam", ".local/share/Steam", ".steam/debian-installation",
+             ".var/app/com.valvesoftware.Steam/.local/share/Steam", "snap/steam/common/.local/share/Steam"]
+    return list(dict.fromkeys((Path.home() / name).resolve() for name in names if (Path.home() / name).is_dir()))
+
+
+def linux_steam_ownership(app):
+    """The same answer from the running Linux client, which has no Steam.dll. Its newer BIsSubscribedApp says yes to every
+    number when asked from outside a game, so this asks when the account got the game: zero means it does not have it."""
+    def method(this, index, result, *arguments):
+        table = ctypes.cast(this, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p)))[0]
+        return lambda *values: ctypes.CFUNCTYPE(result, ctypes.c_void_p, *arguments)(table[index])(this, *values)
+
+    for steam in linux_steam_folders():
+        library = steam / "linux64/steamclient.so"
+        if not library.is_file():
+            continue
+        create = ctypes.CDLL(str(library)).CreateInterface
+        create.restype = ctypes.c_void_p
+        create.argtypes = [ctypes.c_char_p, ctypes.c_void_p]
+        client = create(b"SteamClient020", None)
+        pipe = method(client, 0, ctypes.c_int)() if client else 0
+        if not pipe:
+            continue
+        user = method(client, 2, ctypes.c_int, ctypes.c_int)(pipe)
+        apps = user and method(client, 15, ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_char_p)(user, pipe, b"STEAMAPPS_INTERFACE_VERSION008")
+        bought = method(apps, 8, ctypes.c_uint32, ctypes.c_uint32)(int(app)) if apps else 0
+        if user:
+            method(client, 4, None, ctypes.c_int, ctypes.c_int)(pipe, user)
+        method(client, 1, ctypes.c_bool, ctypes.c_int)(pipe)
+        if not apps:
+            continue
+        if not bought:
+            raise SystemExit("The Steam account that is signed in does not own the game")
+        return 1, 1, 1
+    raise SystemExit("Steam is not running or nobody is signed in, so ownership of the game cannot be checked")
+
+
 def steam_folder():
+    if sys.platform != "win32":
+        return next(iter(linux_steam_folders()), None)
+    import winreg
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam") as key:
             return Path(winreg.QueryValueEx(key, "SteamPath")[0])
@@ -51,6 +94,8 @@ def steam_folder():
 
 def steam_ownership(app):
     """What the real Steam client answers: (SteamStartup, SteamIsAppSubscribed, subscribed)."""
+    if sys.platform != "win32":
+        return linux_steam_ownership(app)
     steam = steam_folder()
     # Proton places Steam's legacy compatibility DLL in its Windows prefix.
     if not steam or not (steam / "Steam.dll").is_file():
@@ -267,7 +312,8 @@ def unpack(path, out):
     (out / "hitman2_unpacked.exe").write_bytes(build_executable(unpacked, original_entry - base))
     listing = {"packed_sha256": digest, "image_base": f"0x{base:08x}", "entry": f"0x{original_entry:08x}", "imports": slots}
     (out / "hitman2_imports.json").write_text(json.dumps(listing, indent=1))
-    (out / "hitman2_imports.txt").write_text("".join(f"{s['slot']} {s['dll']} {s['name']}\n" for s in slots))
+    # The same bytes on every system: the program checks them.
+    (out / "hitman2_imports.txt").write_bytes("".join(f"{s['slot']} {s['dll']} {s['name']}\r\n" for s in slots).encode())
     print(f"unpacked hitman2.exe: entry 0x{original_entry:08x}, {len(slots)} imports from {len({s['dll'] for s in slots})} DLLs")
 
 

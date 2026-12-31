@@ -4,7 +4,13 @@
 #include <mutex>
 #include <unordered_map>
 #include <vector>
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <algorithm>
+#include <cstring>
+#include <sys/mman.h>
+#endif
 
 namespace
 {
@@ -26,11 +32,45 @@ uint32_t round_up(uint32_t value, uint32_t to)
 {
     return (value + to - 1) & ~(to - 1);
 }
+
+#ifdef _WIN32
+uint8_t* reserve_pages(uint64_t size)
+{
+    return static_cast<uint8_t*>(VirtualAlloc(nullptr, size, MEM_RESERVE, PAGE_NOACCESS));
+}
+
+bool commit_pages(uint8_t* start, uint64_t size)
+{
+    return VirtualAlloc(start, size, MEM_COMMIT, PAGE_READWRITE) != nullptr;
+}
+
+void decommit_pages(uint8_t* start, uint64_t size)
+{
+    VirtualFree(start, size, MEM_DECOMMIT);
+}
+#else
+uint8_t* reserve_pages(uint64_t size)
+{
+    void* start = ::mmap(nullptr, size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    return start == MAP_FAILED ? nullptr : static_cast<uint8_t*>(start);
+}
+
+bool commit_pages(uint8_t* start, uint64_t size)
+{
+    return ::mprotect(start, size, PROT_READ | PROT_WRITE) == 0;
+}
+
+// A fresh mapping in the same place: committed again, the pages read as zero, as on Windows.
+void decommit_pages(uint8_t* start, uint64_t size)
+{
+    ::mmap(start, size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0);
+}
+#endif
 }
 
 uint8_t* memory_reserve()
 {
-    base = static_cast<uint8_t*>(VirtualAlloc(nullptr, 0x100000000ull, MEM_RESERVE, PAGE_NOACCESS));
+    base = reserve_pages(0x100000000ull);
     if (!base)
         fatal("Could not reserve the guest's 4 GiB address space");
     return base;
@@ -49,7 +89,7 @@ void memory_commit(uint32_t address, uint32_t size)
         uint32_t end = page;
         while (end + 1 <= last && !committed[end + 1])
             ++end;
-        if (!VirtualAlloc(base + ((uint64_t)page << 12), (uint64_t)(end - page + 1) << 12, MEM_COMMIT, PAGE_READWRITE))
+        if (!commit_pages(base + ((uint64_t)page << 12), (uint64_t)(end - page + 1) << 12))
             fatal("Could not commit guest memory at 0x%08x", page << 12);
         for (uint32_t p = page; p <= end; ++p)
             committed[p] = 1;
@@ -63,7 +103,7 @@ void memory_decommit(uint32_t address, uint32_t size)
         return;
     const uint32_t first = address >> 12;
     const uint32_t last = (uint32_t)(((uint64_t)address + size - 1) >> 12);
-    VirtualFree(base + ((uint64_t)first << 12), (uint64_t)(last - first + 1) << 12, MEM_DECOMMIT);
+    decommit_pages(base + ((uint64_t)first << 12), (uint64_t)(last - first + 1) << 12);
     for (uint32_t p = first; p <= last; ++p)
         committed[p] = 0;
 }

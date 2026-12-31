@@ -89,6 +89,10 @@ uint32_t blend_batch(Cpu& c, uint32_t a, uint32_t b)
     return page_10010000(c, 0x10010483);
 }
 
+#ifdef __GNUC__
+#pragma GCC push_options
+#pragma GCC target("avx")
+#endif
 // RenderD3D.dll 0x1000f490
 // Four vertices use the same light table. Keep x87 intermediates in double
 // precision, with explicit single-precision spills where RenderD3D does them.
@@ -274,6 +278,10 @@ __declspec(noinline) uint32_t pack_vertices(Cpu& c, uint32_t dst, uint32_t src, 
     }
     return count;
 }
+
+#ifdef __GNUC__
+#pragma GCC pop_options
+#endif
 
 // RenderD3D.dll 0x1000f490. The game lights batches of at most 16 vertices
 // before uploading them. Keep its two scratch arrays and the same x87 rounding

@@ -21,6 +21,7 @@ std::string read_text(const fs::path& path)
     return text.str();
 }
 
+#ifdef _WIN32
 fs::path steam_folder()
 {
     wchar_t text[1024];
@@ -38,6 +39,24 @@ fs::path steam_path(std::wstring path)
         path.insert(0, L"Z:");
     return fs::path(path).make_preferred();
 }
+#else
+// Valve's package, then Debian's, Flatpak and Snap.
+std::vector<fs::path> steam_folders()
+{
+    std::vector<fs::path> result;
+    const char* home = std::getenv("HOME");
+    if (!home)
+        return result;
+    for (const char* folder : {".steam/steam", ".local/share/Steam", ".steam/debian-installation", ".var/app/com.valvesoftware.Steam/.local/share/Steam", "snap/steam/common/.local/share/Steam"})
+    {
+        std::error_code missing;
+        const fs::path path = fs::canonical(fs::path(home) / folder, missing);
+        if (!missing)
+            result.push_back(path);
+    }
+    return result;
+}
+#endif
 
 bool fits(const Setting& setting, const std::string& value)
 {
@@ -187,7 +206,7 @@ fs::path steam_find_game()
     std::vector<fs::path> libraries;
     auto add = [&](fs::path path)
     {
-        if (path.filename() == L"steamapps")
+        if (path.filename() == "steamapps")
             path = path.parent_path();
         if (path.is_absolute() && std::find(libraries.begin(), libraries.end(), path) == libraries.end())
             libraries.push_back(path);
@@ -202,9 +221,14 @@ fs::path steam_find_game()
         for (std::sregex_iterator it(listing.begin(), listing.end(), path_entry), end; it != end; ++it)
         {
             const auto path = fs::u8path(std::regex_replace((*it)[1].str(), std::regex("\\\\\\\\"), "\\"));
+#ifdef _WIN32
             add(steam_path(path.native()));
+#else
+            add(path);
+#endif
         }
     };
+#ifdef _WIN32
     if (const auto* client = _wgetenv(L"STEAM_COMPAT_CLIENT_INSTALL_PATH"))
         add_client(steam_path(client));
     if (const auto* paths = _wgetenv(L"STEAM_COMPAT_LIBRARY_PATHS"))
@@ -214,6 +238,10 @@ fs::path steam_find_game()
             add(steam_path(path));
     }
     add_client(steam_folder());
+#else
+    for (const fs::path& steam : steam_folders())
+        add_client(steam);
+#endif
     static const std::regex folder_entry("\"installdir\"\\s+\"([^\"]+)\"");
     for (const fs::path& library : libraries)
     {
@@ -279,7 +307,7 @@ void settings_write(const fs::path& file, const Settings& settings)
         text << "; " << setting.help << "\n" << setting.key << " = " << settings[setting.key] << "\n";
     }
     fs::create_directories(file.parent_path());
-    const fs::path fresh = fs::path(file).concat(L".new");
+    const fs::path fresh = fs::path(file).concat(".new");
     {
         std::ofstream out(fresh, std::ios::binary);
         out << text.str();

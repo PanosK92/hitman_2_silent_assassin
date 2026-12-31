@@ -121,7 +121,7 @@ uint32_t CreateFileA(Cpu& c)
         log_line("CreateFileA(\"%s\"): outside the game's directory", name.c_str());
         return fail(c, ERROR_PATH_NOT_FOUND, 0xffffffffu, 7);
     }
-    const fs::path own = game->userdata / relative, original = game->options.install / relative;
+    const fs::path own = host_path(game->userdata, relative), original = host_path(game->options.install, relative);
     const bool changes = writing || disposition == CREATE_ALWAYS || disposition == CREATE_NEW || disposition == TRUNCATE_EXISTING;
     fs::path source = original;
     auto file = std::make_shared<File>();
@@ -295,15 +295,15 @@ uint32_t DeleteFileA(Cpu& c)
 {
     const std::string name = guest_string(arg(c, 0));
     fs::path relative;
-    if (!relative_path(name, relative) || !is_file(game->userdata / relative))
+    if (!relative_path(name, relative) || !is_file(host_path(game->userdata, relative)))
     {
-        const bool shipped = !relative.empty() && is_file(game->options.install / relative);
+        const bool shipped = !relative.empty() && is_file(host_path(game->options.install, relative));
         if (shipped)
             log_line("DeleteFileA(\"%s\"): refused, the file belongs to the install", name.c_str());
         return fail(c, shipped ? ERROR_ACCESS_DENIED : ERROR_FILE_NOT_FOUND, 0, 1);
     }
     std::error_code error;
-    return ret_stdcall(c, fs::remove(game->userdata / relative, error) ? 1 : 0, 1);
+    return ret_stdcall(c, fs::remove(host_path(game->userdata, relative), error) ? 1 : 0, 1);
 }
 
 uint32_t copy_file(Cpu& c, bool move, bool keep_existing, unsigned arguments)
@@ -311,12 +311,12 @@ uint32_t copy_file(Cpu& c, bool move, bool keep_existing, unsigned arguments)
     fs::path from, to;
     if (!relative_path(guest_string(arg(c, 0)), from) || !relative_path(guest_string(arg(c, 1)), to))
         return fail(c, ERROR_PATH_NOT_FOUND, 0, arguments);
-    const fs::path own = game->userdata / from, target = game->userdata / to;
+    const fs::path own = host_path(game->userdata, from), target = host_path(game->userdata, to);
     const bool ours = is_file(own);
-    const fs::path source = ours ? own : game->options.install / from;
+    const fs::path source = ours ? own : host_path(game->options.install, from);
     if (!is_file(source))
         return fail(c, ERROR_FILE_NOT_FOUND, 0, arguments);
-    if (keep_existing && (is_file(target) || is_file(game->options.install / to)))
+    if (keep_existing && (is_file(target) || is_file(host_path(game->options.install, to))))
         return fail(c, ERROR_FILE_EXISTS, 0, arguments);
     std::error_code error;
     fs::create_directories(target.parent_path(), error);
@@ -342,10 +342,10 @@ uint32_t CreateDirectoryA(Cpu& c)
     fs::path relative;
     if (!relative_path(guest_string(arg(c, 0)), relative))
         return fail(c, ERROR_PATH_NOT_FOUND, 0, 2);
-    if (has_directory(game->userdata / relative) || has_directory(game->options.install / relative))
+    if (has_directory(host_path(game->userdata, relative)) || has_directory(host_path(game->options.install, relative)))
         return fail(c, ERROR_ALREADY_EXISTS, 0, 2);
     std::error_code error;
-    fs::create_directories(game->userdata / relative, error);
+    fs::create_directories(host_path(game->userdata, relative), error);
     return error ? fail(c, ERROR_ACCESS_DENIED, 0, 2) : ret_stdcall(c, 1, 2);
 }
 
@@ -353,9 +353,9 @@ uint32_t RemoveDirectoryA(Cpu& c)
 {
     fs::path relative;
     std::error_code error;
-    if (!relative_path(guest_string(arg(c, 0)), relative) || relative.empty() || !has_directory(game->userdata / relative))
+    if (!relative_path(guest_string(arg(c, 0)), relative) || relative.empty() || !has_directory(host_path(game->userdata, relative)))
         return fail(c, ERROR_PATH_NOT_FOUND, 0, 1);
-    return fs::remove(game->userdata / relative, error) ? ret_stdcall(c, 1, 1) : fail(c, ERROR_DIR_NOT_EMPTY, 0, 1);
+    return fs::remove(host_path(game->userdata, relative), error) ? ret_stdcall(c, 1, 1) : fail(c, ERROR_DIR_NOT_EMPTY, 0, 1);
 }
 
 uint32_t GetCurrentDirectoryA(Cpu& c)
@@ -371,14 +371,17 @@ uint32_t SetCurrentDirectoryA(Cpu& c)
 {
     const std::string name = guest_string(arg(c, 0));
     fs::path relative;
-    if (!relative_path(name, relative) || (!has_directory(game->options.install / relative) && !has_directory(game->userdata / relative)))
+    if (!relative_path(name, relative) || (!has_directory(host_path(game->options.install, relative)) && !has_directory(host_path(game->userdata, relative))))
     {
         log_line("SetCurrentDirectoryA(\"%s\"): not found", name.c_str());
         return fail(c, ERROR_PATH_NOT_FOUND, 0, 1);
     }
     current_directory = guest_install;
     if (!relative.empty())
+    {
         current_directory += "\\" + relative.string();
+        std::replace(current_directory.begin(), current_directory.end(), '/', '\\');
+    }
     return ret_stdcall(c, 1, 1);
 }
 
@@ -406,8 +409,8 @@ uint32_t FindFirstFileA(Cpu& c)
     Search search;
     if (relative_path(name, relative))
     {
-        search_folder(game->userdata / relative, search);
-        search_folder(game->options.install / relative, search);
+        search_folder(host_path(game->userdata, relative), search);
+        search_folder(host_path(game->options.install, relative), search);
     }
     if (search.found.empty())
         return fail(c, ERROR_FILE_NOT_FOUND, 0xffffffffu, 2);
@@ -456,7 +459,7 @@ uint32_t GetDiskFreeSpaceExA(Cpu& c)
 void files_set_options(int width, int height)
 {
     const fs::path own = game->userdata / "hitman2.ini";
-    std::ifstream in(is_file(own) ? own : game->options.install / "hitman2.ini", std::ios::binary);
+    std::ifstream in(is_file(own) ? own : host_path(game->options.install, "hitman2.ini"), std::ios::binary);
     std::ostringstream text;
     text << in.rdbuf();
     if (!in)
@@ -486,6 +489,36 @@ void files_set_options(int width, int height)
     if (!out)
         fatal("The player's hitman2.ini cannot be written");
 }
+
+#ifndef _WIN32
+std::filesystem::path host_path(const fs::path& root, const fs::path& relative)
+{
+    std::error_code ignored;
+    fs::path result = root / relative;
+    if (fs::exists(result, ignored))
+        return result;
+    result = root;
+    for (const fs::path& part : relative)
+    {
+        const fs::path exact = result / part;
+        if (!fs::exists(exact, ignored))
+        {
+            const std::string wanted = lower(part.string());
+            for (const auto& entry : fs::directory_iterator(result, ignored))
+            {
+                if (lower(entry.path().filename().string()) != wanted)
+                    continue;
+                result = entry.path();
+                break;
+            }
+            if (lower(result.filename().string()) == wanted && result != exact.parent_path())
+                continue;
+        }
+        result = exact;
+    }
+    return result;
+}
+#endif
 
 bool file_close(uint32_t handle)
 {

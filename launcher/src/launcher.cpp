@@ -322,6 +322,7 @@ struct Launcher
     int hover = -1, hover_part = -1, focus = -1, edit_focus = -1, dragging_slider = -1;
     bool clear_hover = false, scrollbar_hover = false, dragging_scrollbar = false;
     bool focus_visible = false, search_focus = false;
+    wchar_t pad_confirm = 0;
     float drag_offset = 0;
     int main_hover = -1;
     std::vector<float> nav_text_x, nav_text_w;
@@ -1231,7 +1232,16 @@ struct Launcher
             fill_round(r, 28, accent_gradient(r).Get());
             if (hot)
                 fill_round(r, 28, 0xFFFFFF, .18f);
-            text(launch_text.Get(), L"Play", r, on_accent, 1, DWRITE_TEXT_ALIGNMENT_CENTER);
+            auto caption_rect = r;
+            if (pad_confirm && !activity_open && !comparison_open && !(focus_visible && focus >= 0 && GetFocus() == panel))
+            {
+                const float cx = (r.left + r.right - measure(launch_text.Get(), L"Play")) / 2 - 5;
+                circle(cx, (r.top + r.bottom) / 2, 11, on_accent);
+                text(launch_text.Get(), std::wstring(1, pad_confirm), {cx - 11, r.top, cx + 11, r.bottom},
+                     accent, 1, DWRITE_TEXT_ALIGNMENT_CENTER);
+                caption_rect.left += 32;
+            }
+            text(launch_text.Get(), L"Play", caption_rect, on_accent, 1, DWRITE_TEXT_ALIGNMENT_CENTER);
             return;
         }
         fill_round(r, 28, surface_hover);
@@ -1693,7 +1703,7 @@ struct Launcher
         {
         case Kind::action:
             fill_round(control, 17, f.hover > .5f ? accent : selected_fill);
-            text(button_text.Get(), f.opens_window ? L"Open" : process && active_action == f.key ? L"Cancel" : L"Prepare", inset(control, 12, 5), f.hover > .5f ? on_accent : accent, alpha, DWRITE_TEXT_ALIGNMENT_CENTER);
+            text(button_text.Get(), f.opens_window ? f.action_label : process && active_action == f.key ? L"Cancel" : L"Prepare", inset(control, 12, 5), f.hover > .5f ? on_accent : accent, alpha, DWRITE_TEXT_ALIGNMENT_CENTER);
             break;
         case Kind::toggle:
             draw_toggle(f, control, alpha);
@@ -2162,7 +2172,56 @@ struct Launcher
         animate();
     }
 
-    void panel_key(WPARAM key)
+    void poll_gamepad()
+    {
+        if (process || cleaned || !cfg.gamepad)
+            return;
+        GUITHREADINFO info{sizeof(info)};
+        const bool active = GetForegroundWindow() == window && IsWindowEnabled(window) && !IsIconic(window);
+        const auto input = cfg.gamepad(active);
+        if (input.confirm != pad_confirm)
+        {
+            pad_confirm = input.confirm;
+            InvalidateRect(window, nullptr, FALSE);
+        }
+        const auto key = input.pressed;
+        if (key == PadButton::none || !active || process || GetCapture() ||
+            !GetGUIThreadInfo(0, &info) || (info.flags & GUI_INMENUMODE))
+            return;
+        if (activity_open || comparison_open)
+        {
+            if (key == PadButton::back) panel_key(VK_ESCAPE);
+            return;
+        }
+        if (!focus_visible || GetFocus() != panel)
+            focus = -1;
+        hover = hover_part = -1;
+        SetFocus(panel);
+        if (key == PadButton::play || (key == PadButton::confirm && focus < 0))
+        {
+            if (disc_ok) launch();
+            else browse();
+        }
+        else if (key == PadButton::back)
+        {
+            focus = -1;
+            focus_visible = false;
+            animate();
+        }
+        else if (key == PadButton::previous || key == PadButton::next)
+        {
+            const int step = key == PadButton::next ? 1 : -1;
+            // The Maintenance page is reachable, but clearing player data still requires an explicit click.
+            open_section((current_section + step + nav_count) % nav_count);
+            panel_key(VK_DOWN, true);
+        }
+        else if (key == PadButton::up || key == PadButton::down)
+            panel_key(key == PadButton::up ? VK_UP : VK_DOWN, true);
+        else if (focus >= 0)
+            panel_key(key == PadButton::left ? VK_LEFT : key == PadButton::right ? VK_RIGHT : VK_RETURN, true);
+    }
+
+    void panel_key(WPARAM key, bool gamepad = false)
     {
         if (comparison_open)
         {
@@ -2194,7 +2253,8 @@ struct Launcher
         }
         std::vector<int> stops;
         for (int i : order)
-            if (fields[i].kind != Kind::notice)
+            if (fields[i].kind != Kind::notice && (!gamepad ||
+                (fields[i].kind != Kind::text && editable(fields[i]) && !dimmed(fields[i]))))
                 stops.push_back(i);
         if (stops.empty())
             return;
@@ -2236,7 +2296,7 @@ struct Launcher
                 run_action(f);
             else if (f.kind == Kind::toggle)
                 set_value(f, f.value == "true" ? "false" : "true");
-            else if (f.kind == Kind::choice && f.dropdown)
+            else if (f.kind == Kind::choice && f.dropdown && !gamepad)
                 open_dropdown(f);
             else if (f.kind == Kind::choice)
                 step_choice(f, 1, true);
@@ -2629,6 +2689,11 @@ struct Launcher
             CloseHandle(output);
             output = nullptr;
             KillTimer(window, 2);
+            if (code && code == cfg.close_launcher_code && !clearing && active_action.empty() && settings_window.empty())
+            {
+                DestroyWindow(window);
+                return;
+            }
             if (code && code == cfg.retry_launch_code && !cfg.retry_launch_command.empty() &&
                 !retried && !clearing && active_action.empty() && settings_window.empty())
             {
@@ -2679,6 +2744,11 @@ struct Launcher
 
     void start_process(std::wstring command, bool retry = false)
     {
+        if (cfg.gamepad)
+        {
+            cfg.gamepad(false);
+            pad_confirm = 0;
+        }
         const auto exe = executable();
         SECURITY_ATTRIBUTES security{sizeof(security), nullptr, TRUE};
         HANDLE writer = nullptr;
@@ -2943,6 +3013,8 @@ struct Launcher
                 update_output();
             else if (w == 3)
                 tick();
+            else if (w == 4)
+                poll_gamepad();
             return 0;
         case WM_MOUSEMOVE:
             main_mouse_move(GET_X_LPARAM(l), GET_Y_LPARAM(l));
@@ -3234,6 +3306,7 @@ int run(const Config& config)
         }
         ShowWindow(ui.window, SW_SHOW);
         UpdateWindow(ui.window);
+        if (config.gamepad) SetTimer(ui.window, 4, 16, nullptr);
         MSG message;
         while (GetMessageW(&message, nullptr, 0, 0) > 0)
         {

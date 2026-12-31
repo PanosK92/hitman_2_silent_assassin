@@ -2,7 +2,7 @@
 
 [![The view across the villa grounds at the start of Anathema in Sicily](docs/media/anathema-enhanced.png)](docs/media/anathema-enhanced.png)
 
-**Return to Sicily in the 2002 stealth classic.** Run the original PC missions on 64-bit Windows. Switch lighting in real time, move independently of the camera and hear five missing lines from the confession at Gontranno.
+**Return to Sicily in the 2002 stealth classic.** Run the original PC missions natively on 64-bit Windows and Linux. Switch lighting in real time, move independently of the camera and hear five missing lines from the confession at Gontranno.
 
 [Project page](https://panoskarabelas.com/ports/hitman-2-silent-assassin/) · [GitHub Releases](https://github.com/PanosK92/hitman_2_silent_assassin/releases) · [Report a bug](https://github.com/PanosK92/hitman_2_silent_assassin/issues)
 
@@ -13,7 +13,7 @@ Most of these are options in the launcher, so you can mix the original game with
 - **Modern display.** 4K, HDR, an adjustable field of view and sharp menus, text and cursor. [Widescreen support](#widescreen) extends to the artwork on loading screens and mission briefings, up to 21:9.
 - **Advanced renderer.** Real-time shadows, volumetric light, path traced bounce light, motion blur, 3D grass and characters lit by the lamps around them.
 - **Upscaling and frame generation.** DLSS, FSR and XeSS for higher frame rates and smoother motion.
-- **Direct3D 12 and Vulkan.** If Direct3D 12 fails as the game starts, the launcher tries again with Vulkan.
+- **Direct3D 12 and Vulkan.** Linux always uses Vulkan. On Windows, if Direct3D 12 fails as the game starts, the launcher tries again with Vulkan.
 - **Controller support.** Play with a gamepad, including the menus and the equipment wheel.
 - **Modern controls.** Free camera, raw mouse input, hold to aim, an equipment wheel and faster sneaking.
 - **Fairer guards.** Guards investigate before they shoot, and Fair night vision stops them spotting you from nowhere in Hidden Valley and At the Gates.
@@ -25,7 +25,7 @@ Most of these are options in the launcher, so you can mix the original game with
 - **Bug fixes and cheats.** Sniper scope crash fixed, realistic bullet speed, less knockback, free flight, silent footsteps, unlimited ammunition and more.
 - **Faster loading.** Textures load in parallel, and models and lighting prepare while you are in the main menu.
 - **Launcher with updates.** Every setting in one window, with checked updates from GitHub and crash reports you choose to share.
-- **Linux and Steam Deck.** Experimental support through Proton.
+- **Windows and Linux.** A native program for each, with the same launcher, saves and options.
 
 ## Play on Windows
 
@@ -39,7 +39,7 @@ One executable includes the launcher, runtime libraries, new main menu artwork a
 
 ### Optional downloads
 
-Close the game and extract each ZIP beside `hitman_2_silent_assassin_windows.exe`. Each folder below should sit directly beside the executable. Enable the matching option in the launcher.
+Close the game and extract each ZIP beside the program. Each folder below should sit directly beside the executable. Enable the matching option in the launcher.
 
 * [Textures (21 GB)](<https://www.dropbox.com/scl/fi/nb1chbyi345pq4864qn0l/hitman_2_textures.zip?rlkey=q4i7uneswxl8rf1sywjec5wft&dl=1>) · `textures/` · **Graphics → Load custom textures**
 * [Weapons (826 MB)](<https://www.dropbox.com/scl/fi/85p3tektu8uuvj50o41ro/hitman_2_weapons.zip?rlkey=jmn4vvce4vr7u80gmtlhmm5wr&dl=1>) · `weapons/` · **Mods → Remastered weapons**
@@ -78,15 +78,17 @@ You can use the main menu while the game prepares installed weapon and scenery m
 
 The game decodes several textures at once and uploads them in batches. The first load builds a cache of compressed textures on supported hardware. When video memory runs low, the game uses smaller versions of replacement materials or keeps the original textures.
 
-## Linux and Steam Deck with Proton
+## Play on Linux
 
-**Experimental.** Use the same [Windows executable](https://github.com/PanosK92/hitman_2_silent_assassin/releases/latest/download/hitman_2_silent_assassin_windows.exe) through Proton. The launcher can find the game in Steam’s main library and additional library folders. Launcher checks and library detection passed on Ubuntu under Wine. Full gameplay on Steam Deck is unverified.
+You need 64-bit Linux with glibc 2.35 or newer (Ubuntu 22.04 or later), a Vulkan driver, Python 3 and your own copy of the English Steam edition.
 
-1. Install the English Steam edition of Hitman 2: Silent Assassin using Proton. Stay signed in to the account that owns it.
-2. In desktop mode, save the recompilation in its own writable folder. Add the executable to Steam as a non-Steam game. In **Properties → Compatibility**, force a recent Proton version and launch it through Steam.
-3. Check the detected path. If necessary, browse through the `Z:` drive to `steamapps/common/Hitman 2 Silent Assassin/hitman2.exe` in your Steam library. If the default graphics API fails, choose **Display → Graphics API → Vulkan**.
+1. **Install the original game.** In Steam, open **Properties → Compatibility** for Hitman 2: Silent Assassin, choose a Proton version and install it in English. Proton is only needed so Steam downloads the files. Keep Steam running and signed in to the account that owns the game.
+2. **Open the recompilation.** [Download `hitman_2_silent_assassin_linux`](https://github.com/PanosK92/hitman_2_silent_assassin/releases/latest/download/hitman_2_silent_assassin_linux) into its own writable folder. Then run `chmod +x hitman_2_silent_assassin_linux` and `./hitman_2_silent_assassin_linux`.
+3. **Check the game path and press Play.** The launcher looks through your Steam libraries. If the path is blank, select `hitman2.exe` in the original game folder.
 
-The first launch needs Steam's 32-bit `Steam.dll` in the Proton prefix to verify ownership. If it cannot verify your account, setup stops. Check the original installation and try starting the original game through Steam first.
+The Linux version is new. It has been tested on Ubuntu 22.04 with software rendering, not yet on a wide range of graphics cards or on Steam Deck. Please [report what you find](https://github.com/PanosK92/hitman_2_silent_assassin/issues).
+
+DLSS, FSR, XeSS, frame generation and Aether GI need Direct3D 12, so the launcher greys them out on Linux. To try them, add the [Windows executable](https://github.com/PanosK92/hitman_2_silent_assassin/releases/latest/download/hitman_2_silent_assassin_windows.exe) to Steam as a non-Steam game and force a recent Proton version. That route is experimental.
 
 ## What runs under the hood?
 
@@ -234,11 +236,22 @@ py -3.13 -m pip install capstone==5.0.7 unicorn==2.1.4
 
 The first script builds and installs the patched SDL library in the development package. The second prepares local inputs from your Steam installation under `original/` and builds `../binaries/hitman_2_silent_assassin.exe`. For subsequent builds, run `./tools/build.ps1` alone. Keep the original files and generated translations private.
 
+### Linux
+
+On Ubuntu 22.04 or later, install GCC 13, CMake 3.24 or later, Ninja, Python 3 with `capstone==5.0.7`, and the development packages listed in the [release workflow](.github/workflows/release.yml). Unpack the [DirectX Shader Compiler](https://github.com/microsoft/DirectXShaderCompiler/releases/tag/v1.8.2505.1) for Linux under `.local/dxc-linux`. The translator needs the same files under `original/` as the Windows build. `tools/prepare.py` makes them and also needs `unicorn==2.1.4`.
+
+```bash
+python3 tools/prepare.py
+bash tools/build_sdl_linux.sh
+CC=gcc-13 CXX=g++-13 cmake -S . -B .local/build-linux -G Ninja
+cmake --build .local/build-linux
+```
+
 ### Releases
 
 [GitHub Actions](https://github.com/PanosK92/hitman_2_silent_assassin/actions/workflows/release.yml) builds pushes to `main`. The first release is `v1.0`. Each release increments the minor version unless you select a major increment when running the workflow manually. Use `[skip release]` in a documentation commit to skip publishing a build.
 
-Maintainers can prepare the private archive with `py -3.13 tools/pack_ci_inputs.py`. Store its HTTPS download link in the repository secret `BUILD_INPUTS_URL`. The workflow checks the archive hash, builds the tagged version and tests the launcher in an empty folder. Only the executable and its SHA-256 checksum go on the release page.
+Maintainers can prepare the private archive with `py -3.13 tools/pack_ci_inputs.py`. Store its HTTPS download link in the repository secret `BUILD_INPUTS_URL`. The workflow checks the archive hash, builds the tagged version and tests the launcher in an empty folder. Only the Windows and Linux programs and their SHA-256 checksums go on the release page.
 
 ## Legal notice
 

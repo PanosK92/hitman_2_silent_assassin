@@ -1,10 +1,15 @@
 #include "fonts.h"
+#include "files.h"
 #include "game.h"
 #include <algorithm>
 #include <cstring>
 #include <map>
 #include <miniz.h>
 #include <windows.h>
+#ifndef _WIN32
+#include <ft2build.h>
+#include FT_FREETYPE_H
+#endif
 
 namespace
 {
@@ -65,24 +70,41 @@ Bytes member(const std::filesystem::path& path, const char* extension)
 // Copperplate Gothic Bold privately for this process. It never needs to be installed in Windows.
 struct Face
 {
+#ifdef _WIN32
     HANDLE resource = nullptr;
+#else
+    FT_Library library = nullptr;
+    FT_Face resource = nullptr;
+    Bytes data; // FreeType reads it for as long as the face lives.
+#endif
     Face()
     {
-        const auto packed = member(game->options.install / "Scenes/MainMenu.ZIP", ".ZGF");
+        const auto packed = member(host_path(game->options.install, "Scenes/MainMenu.ZIP"), ".ZGF");
         if (packed.size() < 10 || word(packed.data()) < 52 || word(packed.data()) > 4 * 1024 * 1024)
             return;
+#ifdef _WIN32
         Bytes data(word(packed.data()));
+#else
+        data.resize(word(packed.data()));
+#endif
         if (tinfl_decompress_mem_to_mem(data.data(), data.size(), packed.data() + 9, packed.size() - 9, 0) != data.size() ||
             std::memcmp(data.data(), "TFGZ", 4) || word(data.data() + 40) != 0x100)
             return;
+#ifdef _WIN32
         DWORD count = 0;
         resource = AddFontMemResourceEx(data.data() + 40, (DWORD)data.size() - 40, nullptr, &count);
+#else
+        if (FT_Init_FreeType(&library) || FT_New_Memory_Face(library, data.data() + 40, (FT_Long)data.size() - 40, 0, &resource))
+            resource = nullptr;
+#endif
     }
+#ifdef _WIN32
     ~Face()
     {
         if (resource)
             RemoveFontMemResourceEx(resource);
     }
+#endif
 };
 
 // Each PRM font table starts with the version, depth, nominal size, scale, glyph count,
@@ -121,13 +143,42 @@ void read_layout()
 
 constexpr uint32_t scale = font_side / 128;
 
-// Rasterize each glyph from its outline. Leave a small transparent gutter inside its
-// rectangle so filtering at the original UV edge never pulls ink from a neighbour.
-bool rasterize(HDC dc, const Glyph& glyph, Bytes& page)
+// One glyph's coverage, cropped to its ink. Zero is empty and Drawing::solid is full.
+#ifdef _WIN32
+struct Drawing
 {
-    if (glyph.code > 0xffff)
-        return false;
-    const wchar_t character = (wchar_t)glyph.code;
+    static constexpr uint32_t solid = 64;
+    HDC dc = CreateCompatibleDC(nullptr);
+    HFONT font = nullptr;
+    HGDIOBJ previous = nullptr;
+    Bytes bitmap;
+    uint32_t w = 0, h = 0, stride = 0;
+
+    Drawing(const Face&, uint32_t size)
+    {
+        font = CreateFontW(-(int)size, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                           OUT_TT_ONLY_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, L"Copperplate Gothic Bold");
+        previous = dc && font ? SelectObject(dc, font) : nullptr;
+    }
+    ~Drawing()
+    {
+        if (previous)
+            SelectObject(dc, previous);
+        if (font)
+            DeleteObject(font);
+        if (dc)
+            DeleteDC(dc);
+    }
+    bool ready() const
+    {
+        return previous != nullptr;
+    }
+    bool draw(uint32_t code);
+};
+
+bool Drawing::draw(uint32_t code)
+{
+    const wchar_t character = (wchar_t)code;
     WORD index = 0;
     if (GetGlyphIndicesW(dc, &character, 1, &index, GGI_MARK_NONEXISTING_GLYPHS) != 1 || index == 0xffff)
         return false;
@@ -138,12 +189,51 @@ bool rasterize(HDC dc, const Glyph& glyph, Bytes& page)
     const DWORD bytes = GetGlyphOutlineW(dc, index, format, &metrics, 0, nullptr, &identity);
     if (!bytes || bytes == GDI_ERROR || bytes > 2 * 1024 * 1024)
         return false;
-    Bytes bitmap(bytes);
+    bitmap.assign(bytes, 0);
     if (GetGlyphOutlineW(dc, index, format, &metrics, bytes, bitmap.data(), &identity) == GDI_ERROR)
         return false;
-    const uint32_t w = metrics.gmBlackBoxX, h = metrics.gmBlackBoxY, stride = (w + 3) & ~3u;
-    if (!w || !h || (uint64_t)stride * h > bytes)
+    w = metrics.gmBlackBoxX;
+    h = metrics.gmBlackBoxY;
+    stride = (w + 3) & ~3u;
+    return w && h && (uint64_t)stride * h <= bytes;
+}
+#else
+struct Drawing
+{
+    static constexpr uint32_t solid = 255;
+    FT_Face face;
+    const uint8_t* bitmap = nullptr;
+    uint32_t w = 0, h = 0, stride = 0;
+
+    Drawing(const Face& source, uint32_t size) : face(FT_Set_Pixel_Sizes(source.resource, 0, size) ? nullptr : source.resource)
+    {
+    }
+    bool ready() const
+    {
+        return face != nullptr;
+    }
+    bool draw(uint32_t code)
+    {
+        const FT_UInt index = FT_Get_Char_Index(face, code);
+        if (!index || FT_Load_Glyph(face, index, FT_LOAD_NO_HINTING | FT_LOAD_NO_BITMAP | FT_LOAD_RENDER))
+            return false;
+        const FT_Bitmap& drawn = face->glyph->bitmap;
+        bitmap = drawn.buffer;
+        w = drawn.width;
+        h = drawn.rows;
+        stride = (uint32_t)drawn.pitch;
+        return w && h;
+    }
+};
+#endif
+
+// Rasterize each glyph from its outline. Leave a small transparent gutter inside its
+// rectangle so filtering at the original UV edge never pulls ink from a neighbour.
+bool rasterize(Drawing& drawing, const Glyph& glyph, Bytes& page)
+{
+    if (glyph.code > 0xffff || !drawing.draw(glyph.code))
         return false;
+    const uint32_t w = drawing.w, h = drawing.h;
     const uint32_t left = (glyph.left - 128) * scale, top = (glyph.top - 128) * scale;
     const uint32_t width = glyph.width * scale, height = glyph.height * scale;
     const uint32_t margin = scale / 2 - 1;
@@ -153,7 +243,7 @@ bool rasterize(HDC dc, const Glyph& glyph, Bytes& page)
         for (uint32_t x = margin; x < width - margin; ++x)
         {
             const uint32_t column = (x - margin) * w / (width - 2 * margin);
-            page[((top + y) * font_side + left + x) * 4 + 3] = (uint8_t)((bitmap[row * stride + column] * 255 + 32) / 64);
+            page[((top + y) * font_side + left + x) * 4 + 3] = (uint8_t)((drawing.bitmap[row * drawing.stride + column] * 255 + Drawing::solid / 2) / Drawing::solid);
         }
     }
     return true;
@@ -187,12 +277,9 @@ std::vector<uint8_t> font_page(const std::string& name, const std::vector<uint8_
         log_line("HD fonts: no matching layout for %s in %s", name.c_str(), archive.filename().u8string().c_str());
         return {};
     }
-    HDC dc = CreateCompatibleDC(nullptr);
-    HFONT font = CreateFontW(-(int)(scale * size), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-                             OUT_TT_ONLY_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, L"Copperplate Gothic Bold");
-    HGDIOBJ previous = dc && font ? SelectObject(dc, font) : nullptr;
+    Drawing drawing(face, scale * size);
     Bytes pixels;
-    if (previous)
+    if (drawing.ready())
     {
         pixels.assign(font_side * font_side * 4, 255);
         for (size_t i = 3; i < pixels.size(); i += 4)
@@ -200,7 +287,7 @@ std::vector<uint8_t> font_page(const std::string& name, const std::vector<uint8_
         uint32_t drawn = 0;
         for (const auto& glyph : pages[number].glyphs)
         {
-            if (rasterize(dc, glyph, pixels))
+            if (rasterize(drawing, glyph, pixels))
             {
                 ++drawn;
                 continue;
@@ -214,13 +301,8 @@ std::vector<uint8_t> font_page(const std::string& name, const std::vector<uint8_
                 }
         }
         log_line("HD fonts: %s, %u outlines at %ux%u", name.c_str(), drawn, font_side, font_side);
-        SelectObject(dc, previous);
         if (!drawn)
             pixels.clear();
     }
-    if (font)
-        DeleteObject(font);
-    if (dc)
-        DeleteDC(dc);
     return pixels;
 }

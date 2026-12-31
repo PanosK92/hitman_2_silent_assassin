@@ -1,3 +1,4 @@
+#include "files.h"
 #include "game.h"
 #include "gpu.h"
 #include "release.h"
@@ -463,7 +464,7 @@ Module* module_load(const std::string& name)
     {
         if (key != translation.name)
             continue;
-        Module* module = map_module(translation, game->options.install / translation.name);
+        Module* module = map_module(translation, host_path(game->options.install, translation.name));
         module->references = 1;
         if (module->name == "renderd3d.dll")
         {

@@ -74,9 +74,14 @@
 #include <tuple>
 #include <immintrin.h>
 #include <windows.h>
+#ifdef _WIN32
 #include <d3d12.h>
 #include <dxgi1_4.h>
 #include <wrl/client.h>
+#else
+#include "linux/video_memory.h"
+using DXGI_QUERY_VIDEO_MEMORY_INFO = Video_memory;
+#endif
 
 struct Gpu_mesh_buffers
 {
@@ -2984,6 +2989,9 @@ void start_occlusion()
 }
 
 // HM2_CAPTURE="<first>:<every>" writes pictures to cache/captures, for unattended checks.
+#ifdef __GNUC__
+[[gnu::target("avx,f16c")]]
+#endif
 void capture(uint64_t number)
 {
     pictures_shown = number;
@@ -3050,6 +3058,7 @@ void capture(uint64_t number)
 }
 }
 
+#ifdef _WIN32
 static ID3D12Device* native_device()
 {
     using Native = void*(SDLCALL*)(SDL_GPUDevice*);
@@ -3106,6 +3115,12 @@ static bool local_memory(DXGI_QUERY_VIDEO_MEMORY_INFO& memory, bool discrete_onl
     }
     return adapter && SUCCEEDED(adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &memory)) && memory.Budget;
 }
+#else
+static bool local_memory(Video_memory& memory, bool, bool allow_vulkan)
+{
+    return allow_vulkan && video_memory(SDL_GetStringProperty(SDL_GetGPUDeviceProperties(device), SDL_PROP_GPU_DEVICE_NAME_STRING, ""), memory);
+}
+#endif
 
 // One query at the start of a load. Keep room for targets, acceleration
 // structures and the upscaler, which the renderer may create after preloading.
@@ -3271,7 +3286,11 @@ void gpu_start()
                 game->options.screen_space_shadows, game->options.volumetric_lighting, game->options.tessellation, game->options.grass, game->options.aether_gi, game->options.custom_textures, game->options.motion_blur,
                 game->options.remastered_weapons, game->options.remaster_props});
     apply_options();
+#ifdef _WIN32
     const std::string& backend = game->options.backend;
+#else
+    const std::string backend = "vulkan"; // the only one here
+#endif
     const bool debug = SDL_getenv("HM2_GPU_DEBUG") != nullptr;
     if (backend != "vulkan" && debug)
         hitman::enable_d3d12_dred();
@@ -3298,6 +3317,7 @@ void gpu_start()
         SDL_GPUTextureSupportsFormat(device, SDL_GPU_TEXTUREFORMAT_BC4_R_UNORM, SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_SAMPLER))
         compressor = compute_pipeline(compress_dxil, sizeof(compress_dxil), compress_spirv, sizeof(compress_spirv), 1, 1, true);
     terrain_pipeline = compute_pipeline(terrain_dxil, sizeof(terrain_dxil), terrain_spirv, sizeof(terrain_spirv), 1, 2, true, 64, 1);
+#ifdef _WIN32
     if (whole_blocks)
     {
         auto* native = native_device();
@@ -3319,6 +3339,7 @@ void gpu_start()
             particle_shader = SDL_CreateGPUShader(device, &info);
         }
     }
+#endif
     vertex_shader = create_shader(SDL_GPU_SHADERSTAGE_VERTEX, fixed_vertex_dxil, sizeof(fixed_vertex_dxil), fixed_vertex_spirv, sizeof(fixed_vertex_spirv), 0, 0, 2);
     fragment_shader = create_shader(SDL_GPU_SHADERSTAGE_FRAGMENT, fixed_fragment_dxil, sizeof(fixed_fragment_dxil), fixed_fragment_spirv, sizeof(fixed_fragment_spirv), 8, 0, 3);
     shadow_vertex = create_shader(SDL_GPU_SHADERSTAGE_VERTEX, shadow_vertex_dxil, sizeof(shadow_vertex_dxil), shadow_vertex_spirv, sizeof(shadow_vertex_spirv), 0);

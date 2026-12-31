@@ -100,8 +100,78 @@ jobs:
           retention-days: 90
           path: .local/build-ci/Release/hitman_2_silent_assassin.public.pdb
 
-  publish:
+  linux:
     needs: windows
+    # An older Ubuntu, so the program also starts on distributions with an older C library.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Get the private translation inputs
+        shell: bash
+        env:
+          BUILD_INPUTS_URL: ${{ secrets.BUILD_INPUTS_URL }}
+        run: |
+          set -euo pipefail
+          mkdir -p .local
+          url=$(python3 -c 'import os, re; print(re.sub(r"([?&])dl=0(&|$)", r"\1dl=1\2", os.environ["BUILD_INPUTS_URL"].strip()))')
+          curl -fsSL --proto '=https' -o .local/inputs.zip "$url" || { echo 'Could not download private inputs.' >&2; exit 1; }
+          echo '4335dabb98eee9208f6bf133047561148a64ce567741a7fb730b6ac470463570  .local/inputs.zip' | sha256sum -c
+          python3 -m zipfile -e .local/inputs.zip .
+      - name: Install compilers and libraries
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo add-apt-repository -y ppa:ubuntu-toolchain-r/test
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends g++-13 ninja-build pkg-config curl libfreetype-dev \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libxss-dev libxtst-dev libxrender-dev libxinerama-dev \
+            libwayland-dev libxkbcommon-dev wayland-protocols libdecor-0-dev libegl-dev libgl-dev libgles-dev libdrm-dev libgbm-dev libvulkan-dev \
+            libasound2-dev libpulse-dev libpipewire-0.3-dev libdbus-1-dev libudev-dev libibus-1.0-dev
+          python3 -m pip install capstone==5.0.7
+          curl -fsSL -o .local/dxc.tar.gz https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.8.2505.1/linux_dxc_2025_07_14.x86_64.tar.gz
+          echo 'f2213da1fc99dc8778c8823078e16ba97c7f80f86a1d4520ab1adf4b462bc48c  .local/dxc.tar.gz' | sha256sum -c
+          mkdir -p .local/dxc-linux
+          tar -xzf .local/dxc.tar.gz -C .local/dxc-linux
+          echo 'CC=gcc-13' >> "$GITHUB_ENV"
+          echo 'CXX=g++-13' >> "$GITHUB_ENV"
+      - name: Build patched SDL3
+        run: bash tools/build_sdl_linux.sh
+      - name: Build, verify and stage the standalone program
+        shell: bash
+        run: |
+          set -euo pipefail
+          name=hitman_2_silent_assassin_linux
+          cmake -S . -B .local/build-linux -G Ninja -DCMAKE_BUILD_TYPE=Release -DHM2_VERSION='${{ needs.windows.outputs.version }}' \
+            -DHM2_PUBLIC_ART=ON -DX86_DIR="$PWD/tools/x86" -DRECOMPILATIONS_LAUNCHER_DIR="$PWD/launcher"
+          cmake --build .local/build-linux --parallel
+          mkdir -p dist symbols
+          objcopy --only-keep-debug .local/build-linux/hitman_2_silent_assassin symbols/$name.debug
+          strip -o dist/$name .local/build-linux/hitman_2_silent_assassin
+          chmod 0755 dist/$name
+          HM2_UNATTENDED=1 dist/$name --verify-launcher
+          (cd dist && sha256sum $name > SHA256SUMS.linux.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          if-no-files-found: error
+          retention-days: 1
+          path: dist
+      - name: Keep matching debug symbols separately
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-symbols-v${{ needs.windows.outputs.version }}
+          if-no-files-found: error
+          retention-days: 90
+          path: symbols
+
+  publish:
+    needs: [windows, linux]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -114,6 +184,10 @@ jobs:
         with:
           name: windows
           path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux
+          path: dist
       - name: Publish the exact tested revision
         shell: bash
         env:
@@ -124,7 +198,8 @@ jobs:
           PROPS_PACK_URL: ${{ vars.PROPS_PACK_URL }}
         run: |
           set -euo pipefail
-          (cd dist && sha256sum -c SHA256SUMS.txt)
+          # One list for both programs, with Unix line ends for sha256sum.
+          (cd dist && cat SHA256SUMS.linux.txt >> SHA256SUMS.txt && sed -i 's/\r$//' SHA256SUMS.txt && sha256sum -c SHA256SUMS.txt)
           previous=$(git tag --list 'v*' --sort=-version:refname | grep -E '^v[0-9]+\.[0-9]+$' | head -1 || true)
           {
             echo "## Hitman 2: Silent Assassin v$VERSION"
@@ -137,6 +212,7 @@ jobs:
             echo
             echo '### How to Install / Update'
             echo "- **Windows (x64):** Download \`hitman_2_silent_assassin_windows.exe\` to a writable folder and run it. If already installed, update to **v$VERSION** directly in the launcher."
+            echo "- **Linux (x64):** Download \`hitman_2_silent_assassin_linux\` to a writable folder, run \`chmod +x hitman_2_silent_assassin_linux\` and start it. It needs Vulkan, Python 3 and the Steam client."
             echo '- **First time?** Start Steam with your English copy of Hitman 2: Silent Assassin installed. Run the launcher and select `hitman2.exe` if prompted.'
             echo '- The executable carries the original Gurdwara restoration files.'
             echo
@@ -167,10 +243,10 @@ jobs:
 
           if packs:
               print("### Optional downloads\n")
-              print("Close the game. Extract each pack so its folder sits directly beside `hitman_2_silent_assassin_windows.exe`. Enable the matching option in the launcher.\n")
+              print("Close the game. Extract each pack so its folder sits directly beside the program. Enable the matching option in the launcher.\n")
               print(*packs, sep="\n", end="\n\n")
           PY
           } > notes.md
           gh release create "v$VERSION" --target "$GITHUB_SHA" --latest \
             --title "Hitman 2: Silent Assassin v$VERSION" --notes-file notes.md \
-            dist/hitman_2_silent_assassin_windows.exe dist/SHA256SUMS.txt
+            dist/hitman_2_silent_assassin_windows.exe dist/hitman_2_silent_assassin_linux dist/SHA256SUMS.txt

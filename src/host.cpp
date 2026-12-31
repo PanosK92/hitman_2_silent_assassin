@@ -22,6 +22,9 @@
 #include <thread>
 #include <vector>
 #include <windows.h>
+#ifndef _WIN32
+#include "linux/keyboard.h"
+#endif
 
 namespace
 {
@@ -114,9 +117,14 @@ Key key_of(const SDL_KeyboardEvent& event)
 {
     Key key;
     // SDL passes on the Windows scan code, with 0xe0 in the high byte for extended keys; DirectInput sets bit 7.
-    key.dik = (uint8_t)((event.raw & 0x7f) | ((event.raw & 0xff00) ? 0x80 : 0));
-    key.vk = (uint8_t)::MapVirtualKeyExW(event.raw & 0x7f, MAPVK_VSC_TO_VK, us_layout);
-    if (event.raw & 0xff00)
+#ifdef _WIN32
+    const uint32_t raw = event.raw;
+#else
+    const uint32_t raw = event.scancode ? windows_scan_code(event.scancode) : event.raw; // scripts supply only raw codes
+#endif
+    key.dik = (uint8_t)((raw & 0x7f) | ((raw & 0xff00) ? 0x80 : 0));
+    key.vk = (uint8_t)::MapVirtualKeyExW(raw & 0x7f, MAPVK_VSC_TO_VK, us_layout);
+    if (raw & 0xff00)
     {
         switch (event.scancode)
         {

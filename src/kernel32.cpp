@@ -361,13 +361,13 @@ uint32_t GetCPInfo(Cpu& c)
 
 uint32_t MultiByteToWideChar(Cpu& c)
 {
-    const int n = ::MultiByteToWideChar(code_page(arg(c, 0)), arg(c, 1), guest_pointer<char>(c, arg(c, 2)), (int)arg(c, 3), guest_pointer<wchar_t>(c, arg(c, 4)), (int)arg(c, 5));
+    const int n = ::MultiByteToWideChar(code_page(arg(c, 0)), arg(c, 1), guest_pointer<char>(c, arg(c, 2)), (int)arg(c, 3), guest_pointer<WCHAR>(c, arg(c, 4)), (int)arg(c, 5));
     return host_result(c, (uint32_t)n, 6);
 }
 
 uint32_t WideCharToMultiByte(Cpu& c)
 {
-    const int n = ::WideCharToMultiByte(code_page(arg(c, 0)), arg(c, 1), guest_pointer<wchar_t>(c, arg(c, 2)), (int)arg(c, 3), guest_pointer<char>(c, arg(c, 4)), (int)arg(c, 5),
+    const int n = ::WideCharToMultiByte(code_page(arg(c, 0)), arg(c, 1), guest_pointer<WCHAR>(c, arg(c, 2)), (int)arg(c, 3), guest_pointer<char>(c, arg(c, 4)), (int)arg(c, 5),
                                         guest_pointer<char>(c, arg(c, 6)), guest_pointer<BOOL>(c, arg(c, 7)));
     return host_result(c, (uint32_t)n, 8);
 }
@@ -380,7 +380,7 @@ uint32_t GetStringTypeA(Cpu& c)
 
 uint32_t GetStringTypeW(Cpu& c)
 {
-    const BOOL ok = ::GetStringTypeW(arg(c, 0), guest_pointer<wchar_t>(c, arg(c, 1)), (int)arg(c, 2), guest_pointer<WORD>(c, arg(c, 3)));
+    const BOOL ok = ::GetStringTypeW(arg(c, 0), guest_pointer<WCHAR>(c, arg(c, 1)), (int)arg(c, 2), guest_pointer<WORD>(c, arg(c, 3)));
     return host_result(c, (uint32_t)ok, 4);
 }
 
@@ -392,7 +392,7 @@ uint32_t LCMapStringA(Cpu& c)
 
 uint32_t LCMapStringW(Cpu& c)
 {
-    const int n = ::LCMapStringW(locale(arg(c, 0)), arg(c, 1), guest_pointer<wchar_t>(c, arg(c, 2)), (int)arg(c, 3), guest_pointer<wchar_t>(c, arg(c, 4)), (int)arg(c, 5));
+    const int n = ::LCMapStringW(locale(arg(c, 0)), arg(c, 1), guest_pointer<WCHAR>(c, arg(c, 2)), (int)arg(c, 3), guest_pointer<WCHAR>(c, arg(c, 4)), (int)arg(c, 5));
     return host_result(c, (uint32_t)n, 6);
 }
 
@@ -404,7 +404,7 @@ uint32_t CompareStringA(Cpu& c)
 
 uint32_t CompareStringW(Cpu& c)
 {
-    const int n = ::CompareStringW(locale(arg(c, 0)), arg(c, 1), guest_pointer<wchar_t>(c, arg(c, 2)), (int)arg(c, 3), guest_pointer<wchar_t>(c, arg(c, 4)), (int)arg(c, 5));
+    const int n = ::CompareStringW(locale(arg(c, 0)), arg(c, 1), guest_pointer<WCHAR>(c, arg(c, 2)), (int)arg(c, 3), guest_pointer<WCHAR>(c, arg(c, 4)), (int)arg(c, 5));
     return host_result(c, (uint32_t)n, 6);
 }
 

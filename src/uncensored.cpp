@@ -1,4 +1,5 @@
 #include "uncensored.h"
+#include "files.h"
 #include "imports.h"
 #include "memory.h"
 #include "recompilation_launcher.h"
@@ -177,7 +178,8 @@ bool uncensored_ready(const fs::path& folder)
 fs::path uncensored_file(const fs::path& relative)
 {
     const bool ready = files_ready();
-    const std::string name = lower(relative.u8string());
+    std::string name = lower(relative.u8string());
+    std::replace(name.begin(), name.end(), '/', '\\');
     const bool mission = name.starts_with("scenes\\c6-");
     // The archive of a scene opens first and decides for the files that go with it.
     if (name.starts_with("scenes\\") && name.ends_with(".zip"))
@@ -196,7 +198,7 @@ fs::path uncensored_file(const fs::path& relative)
         old_streams = mission && old_scene;
     if (!(mission && old_scene) && !(old_streams && name == "streams.wav"))
         return {};
-    const fs::path path = uncensored_folder() / relative;
+    const fs::path path = host_path(uncensored_folder(), relative);
     std::error_code ignored;
     return fs::is_regular_file(path, ignored) ? path : fs::path();
 }

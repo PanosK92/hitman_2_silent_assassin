@@ -227,6 +227,14 @@ std::vector<Field> restore()
         f.live = section == "cheats" || models || (section == "graphics" && f.key != "upscaler" && f.key != "upscaler_quality" && f.key != "frame_generation") || section == "camera" || f.key == "gamma" || f.key == "screenshots" || f.key == "controller";
         f.immediate = models || section == "cheats";
         f.restart = !f.live;
+#ifndef _WIN32
+        // These need DirectX 12.
+        if (f.key == "backend" || f.key == "upscaler" || f.key == "upscaler_quality" || f.key == "frame_generation" || f.key == "aether_gi")
+        {
+            f.unavailable = true;
+            f.summary = f.key == "backend" ? L"The Linux version always uses Vulkan." : L"Needs DirectX 12, which only Windows has.";
+        }
+#endif
         f.choices = setting.choices;
         f.dropdown = f.key == "upscaler_quality";
         f.kind = f.choices.empty() ? Kind::slider : f.choices.front() == "false" ? Kind::toggle : Kind::choice;
@@ -270,8 +278,9 @@ std::wstring slider_text(const Field& f)
 }
 
 // Offers only what the chosen upscaler can do on this PC's GPU.
-void refresh(std::vector<Field>& fields, const Field*)
+void refresh([[maybe_unused]] std::vector<Field>& fields, const Field*)
 {
+#ifdef _WIN32
     const auto find = [&](const char* key) -> Field& { return *std::find_if(fields.begin(), fields.end(), [&](const Field& f) { return f.key == key; }); };
     const std::string upscaler = find("backend").value == "vulkan" ? "off" : find("upscaler").value;
     const unsigned most = frame_generation::maximum_multiplier(upscaler);
@@ -290,6 +299,7 @@ void refresh(std::vector<Field>& fields, const Field*)
         generation.choices.push_back(std::to_string(i));
     if (std::find(generation.choices.begin(), generation.choices.end(), generation.value) == generation.choices.end())
         generation.value = generation.choices.back();
+#endif
 }
 
 Config configuration()
