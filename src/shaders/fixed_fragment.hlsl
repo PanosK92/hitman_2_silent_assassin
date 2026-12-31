@@ -482,6 +482,8 @@ Output main(Input input)
         // One texture times the vertex colour, times one, two or four.
         written.colour.rgb = texels[0].rgb;
         written.light = float4(r.diffuse.rgb * exp2((float)colour[0].x - 4), 1);
+        if (scene.y & 131072)
+            written.light.rgb = texture_factor.rgb;
         if (test.w)
             written.specular.rgb = saturate(r.specular.rgb);
         if (scene.y & 1)

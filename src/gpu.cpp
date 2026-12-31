@@ -354,11 +354,13 @@ Shape shape_of(uint32_t vertices, const float* first)
     return shape;
 }
 std::unordered_map<Shape, Cut, Shape_hash> cuts;
+std::unordered_multimap<Shape, const Gpu_occluder*, Shape_hash> emitters;
 uint32_t cuts_unknown = 0;
 struct Hidden_caster
 {
     const Gpu_mesh* mesh;
     const Cut* cut;
+    uint32_t emission;
     float view[16];
 };
 std::vector<Hidden_caster> hidden_casters;
@@ -797,7 +799,7 @@ struct Trace_draw
     Aether* scene;
     const Gpu_mesh* mesh;
     float view[16];
-    uint32_t colour, properties;
+    uint32_t colour, properties, emission;
     uint32_t vertex, vertices, index, indices, patch, patches;
     bool cached;
 };
@@ -821,7 +823,7 @@ void expand_triangles()
             batch.clear();
             scene = d.scene;
         }
-        batch.push_back({d.view, vertices, indices, d.colour, d.properties, patches, {}});
+        batch.push_back({d.view, vertices, indices, d.colour, d.properties, d.emission, patches, {}});
         if (d.mesh)
             batch.back().positions = d.mesh->positions;
     }
@@ -1609,7 +1611,7 @@ void find_hidden_casters(const Deferred& deferred)
                     continue;
                 cut = &known->second;
             }
-            hidden_casters.push_back({part.mesh, cut});
+            hidden_casters.push_back({part.mesh, cut, part.emission});
             std::copy_n(view, 16, hidden_casters.back().view);
         }
     }
@@ -1672,6 +1674,7 @@ void trace_hidden_casters(const Deferred& deferred)
         std::copy_n(hidden.view, 16, trace.view);
         trace.colour = 0xff888888;
         trace.properties = 204;
+        trace.emission = hidden.emission;
         trace.indices = (uint32_t)mesh.indices.size();
         trace.vertices = (uint32_t)mesh.positions.size();
     }
@@ -2441,7 +2444,7 @@ void place_shadows(Deferred& deferred)
 void shadow_over(Gpu_draw& draw, const Deferred& deferred)
 {
     const Gpu_pipeline_state& state = draw.pipeline;
-    if (deferred.shadow.light[3] && state.blend && state.source == 5 && state.destination == 6 && draw.fragment.fog[3] != 4)
+    if (deferred.shadow.light[3] && state.blend && state.source == 5 && state.destination == 6 && draw.fragment.fog[3] != 4 && !draw.emission)
         draw.fragment.scene[2] = surface_over;
 }
 
@@ -2546,7 +2549,33 @@ Surface_kind surface_kind(const Gpu_draw& draw)
 // Whether a solid draw is lit as a physical material. It has to be one texture times light, so that the two can be told apart.
 bool physical(const Gpu_draw& draw, Surface_kind kind)
 {
-    return (kind == surface_split || kind == surface_lit) && draw.textures[0] && draw.textures[0]->material;
+    return !draw.emission && (kind == surface_split || kind == surface_lit) && draw.textures[0] && draw.textures[0]->material;
+}
+
+// Draws arrive sorted by material. Match the instance as well as the shape:
+// a switched-off fixture can share its model with one that is on.
+uint32_t lamp_emission(const Gpu_draw& draw)
+{
+    if (!draw.source_vertices || emitters.empty())
+        return 0;
+    const auto [first, last] = emitters.equal_range(shape_of(draw.source_vertices, draw.source_first));
+    if (first == last)
+        return 0;
+    const Camera_view camera = camera_view();
+    const float* view = draw.vertex.world_view + 12;
+    for (auto it = first; it != last; ++it)
+    {
+        const Gpu_occluder& part = *it->second;
+        float delta[3];
+        for (int axis = 0; axis < 3; ++axis)
+            delta[axis] = part.world[3][axis] - camera.position[axis];
+        bool matches = camera.known;
+        for (int axis = 0; axis < 3; ++axis)
+            matches = matches && std::abs(dot3(delta, camera.axes[axis]) - view[axis]) < 1.0f;
+        if (matches)
+            return part.emission;
+    }
+    return 0;
 }
 
 // The number of the draw's surface in this picture's table, or -1 if that is full.
@@ -2566,7 +2595,7 @@ int surface_index(const Gpu_draw& draw, Surface_kind kind, std::vector<Gpu_surfa
     surface.use[1] = physical(draw, kind) ? 1 : 0;
     surface.use[2] = draw.vertex.lighting.use[0];
     surface.use[3] = kind == surface_grass ? 1 : kind == surface_finished ? 2 :
-                     draw.stock_cypress ? 3 : draw.thin_leaves ? 4 : 0;
+                     draw.stock_cypress ? 3 : draw.thin_leaves ? 4 : draw.emission ? 5 : 0;
     for (size_t i = surfaces.size(); i > 0; --i)
     {
         if (std::memcmp(&surfaces[i - 1], &surface, sizeof(surface)) == 0)
@@ -2602,6 +2631,8 @@ void route_surface(Command& command, Deferred& deferred, Gpu_texture* target, co
     float whole[4];
     whole_projection(draw, target, whole);
     const bool first = deferred.solids.empty(), same_view = first || std::memcmp(whole, deferred.projection, sizeof(whole)) == 0;
+    if (in_world && same_view && state.blend && state.source == 5 && state.destination == 6)
+        draw.emission = lamp_emission(draw);
     if (in_world && same_view && state.blend && draw.stock_cypress && draw.fragment.colour[0][0] == 5)
         draw.fragment.scene[1] |= 512;
     if (deferred.done)
@@ -2633,6 +2664,8 @@ void route_surface(Command& command, Deferred& deferred, Gpu_texture* target, co
         return;
     }
     const Surface_kind kind = solid ? surface_kind(draw) : surface_shadow;
+    if (kind == surface_split)
+        draw.emission = lamp_emission(draw);
     const int index = solid ? surface_index(draw, kind, deferred.surfaces) : 0;
     if ((!solid && !shadow) || index < 0 || (first && !solid))
     {
@@ -2651,6 +2684,14 @@ void route_surface(Command& command, Deferred& deferred, Gpu_texture* target, co
     draw.fragment.scene[1] |= decals;
     if (solid && draw.vertex.lighting.use[0])
         draw.fragment.scene[1] |= 65536;
+    if (draw.emission >> 24)
+    {
+        // A split draw uses only texture and vertex RGB, leaving the factor
+        // free for the source tint of bulbs that received vertex lighting.
+        draw.fragment.scene[1] |= 131072;
+        for (int i = 0; i < 3; ++i)
+            draw.fragment.texture_factor[i] = ((draw.emission >> (16 - 8 * i)) & 255) / 255.0f;
+    }
     draw.fragment.scene[2] = kind;
     draw.fragment.scene[3] = (uint32_t)index;
     if (!solid)
@@ -4514,6 +4555,7 @@ static void submit(const Gpu_draw& draw, std::span<const Gpu_vertex> vertices, s
             values = t->material;
         trace.colour = t ? t->average : 0xff888888;
         trace.properties = values ? values->average : 204;
+        trace.emission = command.draw.emission;
         trace.vertex = uint32_t(first_vertex);
         trace.vertices = count;
         trace.index = uint32_t(first_index);
@@ -4692,7 +4734,11 @@ bool gpu_shadow_light(float* direction)
 
 void gpu_set_occluders(std::span<const Gpu_occluder> level)
 {
+    emitters.clear();
     level_geometry.assign(level.begin(), level.end());
+    for (const auto& part : level_geometry)
+        if (part.emission)
+            emitters.emplace(shape_of(part.vertices, part.first), &part);
     if (!level.empty())
         return;
     // The meshes are about to go.

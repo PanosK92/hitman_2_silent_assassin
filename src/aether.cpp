@@ -264,6 +264,7 @@ struct Scene final : Aether
                 out[1] = corners[b];
                 out[1].colour = properties;
                 out[2] = corners[c];
+                out[2].colour = 0;
                 out += 3;
             };
             int top = 0;
@@ -297,7 +298,7 @@ struct Scene final : Aether
 
     static bool expand(const Geometry& draw, std::vector<Vertex>& transformed, Vertex* out)
     {
-        const auto& [m, points, indices, colour, properties, patches, positions] = draw;
+        const auto& [m, points, indices, colour, properties, emission, patches, positions] = draw;
         const size_t count = positions.empty() ? points.size() : positions.size();
         if (transformed.size() < count)
             transformed.resize(count);
@@ -330,6 +331,7 @@ struct Scene final : Aether
             out[1] = transformed[b];
             out[1].colour = properties;
             out[2] = transformed[c];
+            out[2].colour = emission;
             out += 3;
         }
         return true;

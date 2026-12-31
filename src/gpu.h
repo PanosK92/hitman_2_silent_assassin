@@ -82,7 +82,7 @@ enum Surface_kind : uint32_t
 struct Gpu_surface
 {
     float fog_colour[4], fog[4];
-    uint32_t use[4]; // lit by the lighting pass, a physical material, lit model including vertex-lit draws, 1 grass or 2 finished colour
+    uint32_t use[4]; // per-pixel lighting, physical material, lit model, surface type (1 grass, 2 finished, 3/4 foliage, 5 lamp)
     Gpu_lighting lighting;
 };
 
@@ -126,6 +126,7 @@ struct Gpu_draw
     float viewport[6] = {}; // x, y, width, height, minimum and maximum depth
     uint32_t stencil_reference = 0;
     uint32_t source_vertices = 0; // of the game's own mesh, whatever is drawn in its place
+    uint32_t emission = 0;
     float source_first[3] = {};
     Gpu_vertex_uniforms vertex;
     Gpu_fragment_uniforms fragment;
@@ -189,7 +190,7 @@ struct Gpu_occluder
     const Gpu_mesh* mesh; // null if it casts no shadow or only the engine knows its shape
     bool see_through;     // casts by the holes in its texture, once that is known
     float world[4][3];    // rotation, then position
-    uint32_t object, vertices;
+    uint32_t object, vertices, emission; // mean RGB of the original luminous surface, zero for ordinary geometry
     float first[3]; // its first vertex, which tells the game's draws of it
 };
 void gpu_set_occluders(std::span<const Gpu_occluder> level);

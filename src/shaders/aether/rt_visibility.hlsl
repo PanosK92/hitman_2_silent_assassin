@@ -7,6 +7,21 @@ float rt_trace_occluder(float3 origin, float3 direction, float near_t, float far
     return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT ? q.CommittedRayT() : -1;
 }
 
+// A point inside a glowing shade represents the power of that fixture.
+// A ray can end on its emitting surface. Use the closest hit so a wall,
+// the metal rim or a different fixture in front still blocks the light.
+float lamp_radius(float3 origin, float3 direction, float distance)
+{
+    RayDesc ray = {origin, 0.005f, direction, distance};
+    RayQuery<RAY_FLAG_FORCE_OPAQUE> q;
+    q.TraceRayInline(scene, 0, 255, ray);
+    q.Proceed();
+    if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT)
+        return 0;
+    float radius = distance - q.CommittedRayT();
+    return radius < 0.8f && triangles[q.CommittedPrimitiveIndex()].emission ? radius : -1;
+}
+
 // Point lights recovered from RenderD3D. Follow their inner and outer radii
 // in metres, trace to the light itself and apply the receiving cosine once.
 float3 lamp_light(float3 position, float3 normal, bool bounce = false)
@@ -23,9 +38,12 @@ float3 lamp_light(float3 position, float3 normal, bool bounce = false)
         float3 bias = normal * 0.01f;
         float3 to_lamp = delta - bias;
         float length_to_lamp = length(to_lamp);
-        if (rt_trace_occluder(position + bias, to_lamp / length_to_lamp, 0.005f, length_to_lamp) >= 0)
+        float radius = lamp_radius(position + bias, to_lamp / length_to_lamp, length_to_lamp);
+        if (radius < 0)
             continue;
-        float fade = saturate((lamp.c.y - distance) / max(lamp.c.y - lamp.c.x, 1e-4f));
+        // Measure the full-strength region from the emitting glass, keeping
+        // the original outer cutoff. An exposed point has zero radius.
+        float fade = saturate((lamp.c.y - distance) / max(lamp.c.y - lamp.c.x - radius, 1e-4f));
         float attenuation = pow(fade, 2.2f);
         if (bounce)
         {

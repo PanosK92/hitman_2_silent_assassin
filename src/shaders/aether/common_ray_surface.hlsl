@@ -27,6 +27,8 @@ RaySurface ray_surface_trace(RayDesc ray, float2 cone)
     h.metallic = (tri.properties >> 24) / 255.0f;
     // The submitted material's mean colour also works outside the camera.
     h.albedo = pow(((tri.colour >> uint3(16,8,0)) & 255) / 255.0f, 2.2f);
+    if (tri.emission)
+        h.emission = pow(((tri.emission >> uint3(16,8,0)) & 255) / 255.0f, 2.2f) * h.albedo;
     float3 offset = h.position - eye.xyz;
     float z = dot(forward_axis.xyz,offset);
     float2 uv = (float2(dot(right_axis.xyz,offset),dot(up_axis.xyz,offset)) * projection.xy / max(z,1e-5f) + projection.zw) * float2(0.5f,-0.5f) + 0.5f;
@@ -39,7 +41,9 @@ RaySurface ray_surface_trace(RayDesc ray, float2 cone)
         {
             h.albedo = pow(saturate(albedo[p].rgb), 2.2f);
             // Vertex light can exceed white without being an emitter.
-            if (lighting[p].a > 1)
+            if (tri.emission)
+                h.emission = pow(lighting[p].rgb, 2.2f) * h.albedo;
+            else if (lighting[p].a > 1)
                 h.emission = max(lighting[p].rgb - 1.0f, 0) * h.albedo;
         }
     }

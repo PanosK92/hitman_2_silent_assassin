@@ -6,6 +6,7 @@
 #include <cstring>
 #include <emmintrin.h>
 #include <memory>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
@@ -35,6 +36,57 @@ constexpr uint32_t part_category = 2, part_next = 8, part_vertices = 0x16, part_
 constexpr uint32_t part_skinned = 1; // posed as it is drawn
 // RenderD3D sets its blending from these (0x100061d0).
 constexpr uint32_t part_blended = 0x402607, part_no_depth = 0x40000, part_never = 0x800000;
+
+// Glacier paints light into the vertices of bulbs and diffusers. A shade can
+// use the very same plaster texture as the walls, even in the same room.
+enum class Fixture { none, lamp, bulb_on };
+Fixture lamp_fixture(Cpu& c, uint32_t owner)
+{
+    const uint32_t label = owner ? c.rd32(owner + 4) : 0;
+    if (!label)
+        return Fixture::none;
+    std::string name((const char*)c.host(label));
+    for (char& ch : name)
+        if (ch >= 'A' && ch <= 'Z')
+            ch += 'a' - 'A';
+    auto has = [&](const char* word) { return name.find(word) != std::string::npos; };
+    if (has("off") || has("nolight") || has("broken") || has("shatter") || has("remain") || has("glow"))
+        return Fixture::none;
+    if (has("bulp_on") || has("bulb_on"))
+        return Fixture::bulb_on;
+    if (has("lamp") || has("bulb") || has("bulp") || has("lantern") || has("chandelier") || has("light_on") ||
+        has("lightball") || has("lighthouse") || has("light_panel") || has("boxlight"))
+        return Fixture::lamp;
+    return Fixture::none;
+}
+
+uint32_t lamp_tint(Cpu& c, uint32_t at, uint32_t models, Fixture fixture)
+{
+    const uint32_t flags = c.rd32(at + part_flags);
+    // Opaque and translucent prelit parts. The stem, rim and broken glass
+    // take vertex lighting (0x80). Some explicitly switched-on bulbs do too.
+    const bool relit = (flags & 0x80) != 0;
+    if (fixture == Fixture::none || (relit && fixture != Fixture::bulb_on) || (flags & ~0x681a83u) != 0x10)
+        return 0;
+    const uint32_t count = c.rd16(at + part_vertices), data = c.rd32(at + part_vertex_data);
+    if (!data || count < 3)
+        return 0;
+    uint32_t red = 0, green = 0, blue = 0;
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        const uint32_t tint = c.rd32(models + data + 36 * i + 24);
+        red += (tint >> 16) & 255;
+        green += (tint >> 8) & 255;
+        blue += tint & 255;
+    }
+    // Some sockets are prelit too. They are dark or a neutral mid-grey,
+    // while paper shades can be quite dim but have a painted colour.
+    const uint32_t peak = std::max({red, green, blue});
+    if (peak < 100 * count || (!(flags & 0x80000) && peak < 200 * count && peak - std::min({red, green, blue}) < 6 * count))
+        return 0;
+    // Mark bulbs whose painted tint the engine overwrites before drawing.
+    return (uint32_t(relit) << 24) | (red / count << 16) | (green / count << 8) | (blue / count);
+}
 
 struct Part
 {
@@ -209,6 +261,9 @@ struct Walk
         const uint32_t draw = model && !(flags & node_other) ? draw_of(node) : 0;
         if (!draw || (draw != draw_own_model && std::ranges::find(draw_body, draw) == std::end(draw_body)))
             return;
+        const Fixture fixture = draw == draw_own_model ? lamp_fixture(c, owner) : Fixture::none;
+        if (!game->options.shadows && fixture == Fixture::none)
+            return;
         const Place place = place_of(node, parent);
         if (draw != draw_own_model)
         {
@@ -229,6 +284,7 @@ struct Walk
             added.see_through = part.see_through;
             added.object = objects;
             added.vertices = part.vertices;
+            added.emission = lamp_tint(c, at, models, fixture);
             std::copy(part.first.begin(), part.first.end(), added.first);
             std::memcpy(added.world, &place, sizeof(added.world));
             // One object of each shape is enough to learn its texture.
@@ -310,8 +366,16 @@ void occluders_collect(Cpu& c)
 {
     found.clear();
     posed.clear();
-    if (!game->options.shadows)
+    if (!game->options.advanced_renderer)
         return;
+    // Without shadow maps we only collect the fixtures. Revisit the other
+    // objects as soon as the user switches shadows back on.
+    static bool shadows = false;
+    if (shadows != game->options.shadows)
+    {
+        shadows = game->options.shadows;
+        standing.clear();
+    }
     ++level_views;
     const uint32_t system = c.rd32(c.rd32(system_import));
     const uint32_t scene = c.rd32(system + 0x98), models = c.rd32(system + 0x18a0);

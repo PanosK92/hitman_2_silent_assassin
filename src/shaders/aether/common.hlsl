@@ -39,7 +39,7 @@ struct Triangle
     float3 b;
     uint properties;
     float3 c;
-    uint unused;
+    uint emission; // packed mean RGB of the painted diffuser, independent of camera visibility
 };
 RaytracingAccelerationStructure scene : register(t0);
 StructuredBuffer<Triangle> triangles : register(t1);

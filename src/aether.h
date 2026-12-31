@@ -27,7 +27,7 @@ struct Aether
         const float* view;
         std::span<const Gpu_vertex> vertices;
         std::span<const uint32_t> indices;
-        uint32_t colour, properties;
+        uint32_t colour, properties, emission;
         std::span<const Terrain_patch> patches;
         std::span<const std::array<float, 3>> positions;
     };

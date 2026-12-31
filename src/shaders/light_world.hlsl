@@ -251,7 +251,13 @@ float4 main(float2 uv : TEXCOORD0, float4 position : SV_Position) : SV_Target0
 
     const float3 bounce = path_traced ? indirect.Load(pixel).rgb : 0;
     const float ao = occluded ? saturate(occlusion.Load(pixel)) : 1;
-    if (surface.use.y)
+    if (surface.use.w == 5)
+    {
+        // The diffuser's painted gradient is its own outgoing light. Neither
+        // ambient occlusion nor the lamp's housing can shadow that emission.
+        colour = texel.rgb * lit.rgb;
+    }
+    else if (surface.use.y)
     {
         Material material;
         material.albedo = linear_of(texel.rgb);
