@@ -13,7 +13,7 @@ Most of these are options in the launcher, so you can mix the original game with
 - **Modern display.** 4K, HDR, an adjustable field of view and sharp menus, text and cursor. [Widescreen support](#widescreen) extends to the artwork on loading screens and mission briefings, up to 21:9.
 - **Advanced renderer.** Real-time shadows, volumetric light, path traced bounce light, motion blur, 3D grass and characters lit by the lamps around them.
 - **Upscaling and frame generation.** DLSS, FSR and XeSS for higher frame rates and smoother motion.
-- **Direct3D 12 and Vulkan.** Linux always uses Vulkan. On Windows, if Direct3D 12 fails as the game starts, the launcher tries again with Vulkan.
+- **Direct3D 12 and Vulkan.** If Direct3D 12 fails as the game starts, the launcher tries again with Vulkan.
 - **Controller support.** Play with a gamepad, including the menus and the equipment wheel.
 - **Modern controls.** Free camera, raw mouse input, hold to aim, an equipment wheel and faster sneaking.
 - **Fairer guards.** Guards investigate before they shoot, and Fair night vision stops them spotting you from nowhere in Hidden Valley and At the Gates.
@@ -25,19 +25,9 @@ Most of these are options in the launcher, so you can mix the original game with
 - **Bug fixes and cheats.** Sniper scope crash fixed, realistic bullet speed, less knockback, free flight, silent footsteps, unlimited ammunition and more.
 - **Faster loading.** Textures load in parallel, and models and lighting prepare while you are in the main menu.
 - **Launcher with updates.** Every setting in one window, with checked updates from GitHub and crash reports you choose to share.
-- **Windows and Linux.** A native program for each, with the same launcher, saves and options.
+- **Native Windows and Linux support.**
 
-## Play on Windows
-
-You need Windows x64, Direct3D 12 or Vulkan and your own copy of the [English Steam edition of Hitman 2: Silent Assassin](https://store.steampowered.com/app/6850/).
-
-1. **Install the original game.** Install Hitman 2: Silent Assassin in English through Steam. Keep Steam running and sign in with the account that owns the game.
-2. **Open the recompilation.** [Download `hitman_2_silent_assassin_windows.exe`](https://github.com/PanosK92/hitman_2_silent_assassin/releases/latest/download/hitman_2_silent_assassin_windows.exe). Run it from its own writable folder, separate from the Steam installation.
-3. **Check the game path and press Play.** The launcher looks for the Steam installation. If the path is blank, select `hitman2.exe` in the original game folder. Choose your settings and press Play.
-
-One executable includes the launcher, runtime libraries, new main menu artwork and widescreen extensions. The optional weapon, scenery and texture packs are separate downloads. The launcher checks GitHub for updates. If you accept one, it verifies the SHA-256 checksum, installs the update and restarts.
-
-### Optional downloads
+## Optional downloads
 
 Close the game and extract each ZIP beside the program. Each folder below should sit directly beside the executable. Enable the matching option in the launcher.
 
@@ -45,7 +35,7 @@ Close the game and extract each ZIP beside the program. Each folder below should
 * [Weapons (826 MB)](<https://www.dropbox.com/scl/fi/85p3tektu8uuvj50o41ro/hitman_2_weapons.zip?rlkey=jmn4vvce4vr7u80gmtlhmm5wr&dl=1>) · `weapons/` · **Mods → Remastered weapons**
 * [Props (53 MB)](<https://www.dropbox.com/scl/fi/ochlubulnyi60psgjeb21/hitman_2_props.zip?rlkey=h8u9dx9y8kmn4duuwoe9pjp30&dl=1>) · `props/` · **Mods → Remaster props**
 
-### Shortcuts
+## Shortcuts
 
 | Key | Action |
 | --- | --- |
@@ -59,7 +49,7 @@ Close the game and extract each ZIP beside the program. Each folder below should
 
 Menus leave the pointer free. On widescreen displays, the main menu buttons and their clickable areas move together. The game draws a sharper cursor and switches to raw mouse input for camera movement during play.
 
-### Controller
+## Controller
 
 **Controls → Controller** is on by default. Connect an SDL-compatible gamepad before launch or during play. The table uses Xbox button names and the default game bindings.
 
@@ -72,23 +62,11 @@ Menus leave the pointer free. On widescreen displays, the main menu buttons and 
 | Inventory | Press RB to open the inventory. With **Modern inventory** enabled, point with the right stick or cycle with the D-pad. A equips, B cancels and X drops the item. |
 | View | Press the right stick button for first person, View for the map or Menu to pause. |
 
-### Loading and video memory
+## Loading and video memory
 
 You can use the main menu while the game prepares installed weapon and scenery models, the selected upscaler and lighting resources. If you start a mission immediately, its loading screen may take longer while those jobs finish.
 
 The game decodes several textures at once and uploads them in batches. The first load builds a cache of compressed textures on supported hardware. When video memory runs low, the game uses smaller versions of replacement materials or keeps the original textures.
-
-## Play on Linux
-
-You need 64-bit Linux with glibc 2.35 or newer (Ubuntu 22.04 or later), a Vulkan driver, Python 3 and your own copy of the English Steam edition.
-
-1. **Install the original game.** In Steam, open **Properties → Compatibility** for Hitman 2: Silent Assassin, choose a Proton version and install it in English. Proton is only needed so Steam downloads the files. Keep Steam running and signed in to the account that owns the game.
-2. **Open the recompilation.** [Download `hitman_2_silent_assassin_linux`](https://github.com/PanosK92/hitman_2_silent_assassin/releases/latest/download/hitman_2_silent_assassin_linux) into its own writable folder. Then run `chmod +x hitman_2_silent_assassin_linux` and `./hitman_2_silent_assassin_linux`.
-3. **Check the game path and press Play.** The launcher looks through your Steam libraries. If the path is blank, select `hitman2.exe` in the original game folder.
-
-The Linux version is new. It has been tested on Ubuntu 22.04 with software rendering, not yet on a wide range of graphics cards or on Steam Deck. Please [report what you find](https://github.com/PanosK92/hitman_2_silent_assassin/issues).
-
-DLSS, FSR, XeSS, frame generation and Aether GI need Direct3D 12, so the launcher greys them out on Linux. To try them, add the [Windows executable](https://github.com/PanosK92/hitman_2_silent_assassin/releases/latest/download/hitman_2_silent_assassin_windows.exe) to Steam as a non-Steam game and force a recent Proton version. That route is experimental.
 
 ## What runs under the hood?
 
