@@ -51,6 +51,7 @@
 #include "screen_vertex_dxil.h"
 #include "screen_vertex_spirv.h"
 #include "upscaling.h"
+#include "frame_generation.h"
 #include "motion_blur_dxil.h"
 #include "motion_blur_spirv.h"
 #include "tone_map_dxil.h"
@@ -499,6 +500,22 @@ SDL_GPUTexture* shown = nullptr;
 uint32_t shown_width = 0, shown_height = 0;
 bool shown_wide = false; // drawn with HDR on
 uint64_t shown_number = 0, displayed_number = 0;
+
+// What frame generation needs besides the finished picture: the world before the HUD went over it, its depth and its motion.
+struct World_picture
+{
+    SDL_GPUTexture* plain = nullptr;
+    SDL_GPUTexture* depth = nullptr;
+    SDL_GPUTexture* motion = nullptr;
+    uint32_t width = 0, height = 0;
+    bool wide = false, ready = false;
+    frame_generation::Frame frame;
+};
+World_picture drawn_world;             // the game thread's
+World_picture shown_world;             // the one that belongs to `shown`, under shown_lock
+SDL_GPUTexture* window_plain = nullptr; // shown_world.plain as the window shows it
+uint32_t window_plain_width = 0, window_plain_height = 0;
+SDL_GPUTextureFormat window_plain_format = SDL_GPU_TEXTUREFORMAT_INVALID;
 uint32_t picture_event = 0; // wakes the main thread for a finished picture
 // What the player wants. game->options holds what the current picture is drawn with.
 std::atomic<Graphics_choice> chosen_graphics;
@@ -1172,6 +1189,110 @@ void run_resolve(SDL_GPUCommandBuffer* buffer, const Gpu_texture& screen)
     finish(screen.bloom[0]->handle);
 }
 
+SDL_GPUTexture* world_texture(SDL_GPUTextureFormat format, uint32_t width, uint32_t height, SDL_GPUTextureUsageFlags usage = SDL_GPU_TEXTUREUSAGE_SAMPLER)
+{
+    SDL_GPUTextureCreateInfo info = {};
+    info.type = SDL_GPU_TEXTURETYPE_2D;
+    info.format = format;
+    info.usage = usage;
+    info.width = width;
+    info.height = height;
+    info.layer_count_or_depth = info.num_levels = 1;
+    SDL_GPUTexture* texture = SDL_CreateGPUTexture(device, &info);
+    if (!texture)
+        failed("creating a frame generation picture");
+    return texture;
+}
+
+// Keeps the resolved world for frame generation, before the HUD is drawn over it.
+void keep_world(SDL_GPUCommandBuffer* buffer, const Gpu_texture& screen)
+{
+    const Deferred& deferred = *screen.deferred;
+    if (!frame_generation::active() || !deferred.upscaler || !deferred.done || deferred.upscaler->failed)
+        return;
+    const Upscaler::Inputs inputs = deferred.upscaler->inputs();
+    const uint32_t width = deferred.upscaler->width, height = deferred.upscaler->height;
+    World_picture& world = drawn_world;
+    frame_generation::Frame& frame = world.frame;
+    if (!world.plain || world.width != screen.width || world.height != screen.height || world.wide != game->options.hdr || frame.width != width || frame.height != height)
+    {
+        for (SDL_GPUTexture* old : {world.plain, world.depth, world.motion})
+            if (old)
+                SDL_ReleaseGPUTexture(device, old);
+        world.wide = game->options.hdr;
+        world.width = screen.width;
+        world.height = screen.height;
+        world.plain = world_texture(world.wide ? wide_format : SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM, screen.width, screen.height);
+        world.depth = world_texture(SDL_GPU_TEXTUREFORMAT_R32_FLOAT, width, height);
+        world.motion = world_texture(SDL_GPU_TEXTUREFORMAT_R16G16_FLOAT, width, height);
+    }
+    SDL_GPUCopyPass* pass = SDL_BeginGPUCopyPass(buffer);
+    const auto copy = [&](SDL_GPUTexture* source, SDL_GPUTexture* target, uint32_t w, uint32_t h)
+    {
+        const SDL_GPUTextureLocation from = {source, 0, 0, 0, 0, 0}, to = {target, 0, 0, 0, 0, 0};
+        SDL_CopyGPUTextureToTexture(pass, &from, &to, w, h, 1, false);
+    };
+    copy(screen.handle, world.plain, screen.width, screen.height);
+    copy(inputs.depth, world.depth, width, height);
+    copy(inputs.motion, world.motion, width, height);
+    SDL_EndGPUCopyPass(pass);
+
+    // The game measures in centimetres, the vendors in metres. Near and far match upscale_prepare.hlsl.
+    frame = {};
+    frame.width = width;
+    frame.height = height;
+    frame.milliseconds = inputs.milliseconds;
+    frame.reset = !deferred.followed;
+    const float size[2] = {(float)width, -(float)height};
+    float now[4], before[4]; // the projections without their jitter
+    for (int i = 0; i < 2; ++i)
+    {
+        frame.jitter[i] = deferred.jitter[i];
+        now[i] = deferred.projection[i];
+        now[i + 2] = deferred.projection[i + 2] - 2 * deferred.jitter[i] / size[i];
+        before[i] = deferred.previous_projection[i];
+        before[i + 2] = deferred.previous_projection[i + 2] - 2 * (deferred.jitter[i] - deferred.jitter_delta[i]) / size[i];
+    }
+    const float depth_scale = frame.far_plane / (frame.far_plane - frame.near_plane), depth_offset = -frame.near_plane * depth_scale;
+    const float to_clip[16] = {now[0], 0, 0, 0, 0, now[1], 0, 0, now[2], now[3], depth_scale, 1, 0, 0, depth_offset, 0};
+    const float to_old_clip[16] = {before[0], 0, 0, 0, 0, before[1], 0, 0, before[2], before[3], depth_scale, 1, 0, 0, depth_offset, 0};
+    const float from_clip[16] = {1 / now[0], 0, 0, 0, 0, 1 / now[1], 0, 0, 0, 0, 0, 1 / depth_offset, -now[2] / now[0], -now[3] / now[1], 1, -depth_scale / depth_offset};
+    std::copy_n(to_clip, 16, frame.view_to_clip);
+    if (frame.reset)
+    {
+        for (int i = 0; i < 4; ++i)
+            frame.clip_to_previous_clip[i * 5] = 1;
+    }
+    else
+    {
+        const auto multiply = [](const float* a, const float* b, float* out)
+        {
+            for (int i = 0; i < 16; ++i)
+                for (int j = 0; j < 4; ++j)
+                    out[i] += a[i / 4 * 4 + j] * b[j * 4 + i % 4];
+        };
+        float change[16], to_old_view[16] = {};
+        std::copy_n(deferred.previous_from_view, 16, change);
+        for (int i = 12; i < 15; ++i)
+            change[i] *= 0.01f;
+        multiply(from_clip, change, to_old_view);
+        multiply(to_old_view, to_old_clip, frame.clip_to_previous_clip);
+    }
+    frame.field_of_view = 2 * std::atan(1 / std::abs(now[1]));
+    frame.aspect = std::abs(now[1] / now[0]);
+    if (deferred.camera.known)
+    {
+        for (int i = 0; i < 3; ++i)
+        {
+            frame.position[i] = deferred.camera.position[i] * 0.01f;
+            frame.right[i] = deferred.camera.axes[0][i];
+            frame.up[i] = deferred.camera.axes[1][i];
+            frame.forward[i] = deferred.camera.axes[2][i];
+        }
+    }
+    world.ready = true;
+}
+
 SDL_GPUComputePipeline* compute_pipeline(const void* dxil, size_t dxil_size, const void* spirv, size_t spirv_size, uint32_t sources, uint32_t targets, bool buffers = false, uint32_t threads_x = 8, uint32_t threads_y = 8)
 {
     const bool direct3d = (SDL_GetGPUShaderFormats(device) & SDL_GPU_SHADERFORMAT_DXIL) != 0;
@@ -1748,7 +1869,10 @@ void run_commands(SDL_GPUCommandBuffer*& buffer)
                 SDL_PushGPUFragmentUniformData(buffer, 1, shadow, sizeof(*shadow));
             }
             else
+            {
                 run_resolve(buffer, *draw.target);
+                keep_world(buffer, *draw.target);
+            }
             continue;
         }
         // The shadow light, for physical materials.
@@ -2216,10 +2340,10 @@ int surface_index(const Gpu_draw& draw, Surface_kind kind, std::vector<Gpu_surfa
     if (kind == surface_lit)
     {
         surface.use[0] = 1;
-        surface.lighting = draw.vertex.lighting;
+        surface.lighting = draw.vertex.lighting;/*AB*/ if (SDL_getenv("HM2_AB") && (pictures_shown / 8 & 1)) surface.lighting.use[1] = 0;
     }
     else if (draw.vertex.lighting.use[0] && game->options.aether_gi)
-        surface.lighting = draw.vertex.lighting; // its lamps, apart from the fill that Aether replaces
+        surface.lighting = draw.vertex.lighting;/*AB*/ if (SDL_getenv("HM2_AB") && (pictures_shown / 8 & 1)) surface.lighting.use[1] = 0; // its lamps, apart from the fill that Aether replaces
     surface.use[1] = physical(draw, kind) ? 1 : 0;
     surface.use[2] = draw.vertex.lighting.use[0];
     surface.use[3] = kind == surface_grass ? 1 : kind == surface_finished ? 2 :
@@ -2306,7 +2430,7 @@ void route_surface(Command& command, Deferred& deferred, Gpu_texture* target, co
     if (draw.fragment.scene[1] && draw.textures[0]->properties)
         draw.fragment.scene[1] |= 4;
     draw.fragment.scene[1] |= decals;
-    if (solid && draw.vertex.lighting.use[0])
+    if (solid && draw.vertex.lighting.use[0] && !(SDL_getenv("HM2_AB") && (pictures_shown / 8 & 1))) /*AB*/
         draw.fragment.scene[1] |= 65536;
     draw.fragment.scene[2] = kind;
     draw.fragment.scene[3] = (uint32_t)index;
@@ -2943,7 +3067,11 @@ void gpu_start()
     if (backend != "vulkan" && debug)
         hitman::enable_d3d12_dred();
     if (backend != "vulkan")
+    {
+        const bool hdr = game->options.hdr && SDL_GetBooleanProperty(SDL_GetWindowProperties(host_window()), SDL_PROP_WINDOW_HDR_ENABLED_BOOLEAN, false);
+        frame_generation::start(game->options.upscaler, game->options.frame_generation, game->options.frame_limit, hdr);
         device = SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_DXIL, debug, "direct3d12");
+    }
     if (!device && backend != "direct3d12")
         device = SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV, debug, "vulkan");
     if (!device)
@@ -4097,6 +4225,16 @@ static void submit(const Gpu_draw& draw, std::span<const Gpu_vertex> vertices, s
                            particles ? uint32_t(billboards.size() / sizeof(Gpu_particle)) * 4 :
                            billboards.empty() ? (uint32_t)vertices.size() : (uint32_t)billboards.size() / billboard_stride;
     route_draw(command, vertices.front(), count);
+    if (SDL_getenv("HM2_LIGHTS") && (pictures_shown == 1410 || pictures_shown == 1484) && draw.vertex.lighting.use[0] && draw.depth)
+    {
+        const auto& v = draw.vertex;
+        log_line("LIT %llu verts %u at %.0f %.0f %.0f scene ambient %.3f %.3f %.3f", pictures_shown, count, v.world_view[12], v.world_view[13], v.world_view[14], v.lighting.scene_ambient[0], v.lighting.scene_ambient[1], v.lighting.scene_ambient[2]);
+        for (uint32_t i = 0; i < v.lighting.use[1]; ++i)
+        {
+            const Gpu_light& l = v.lighting.lights[i];
+            log_line("  L type %.0f diffuse %.3f %.3f %.3f ambient %.3f %.3f %.3f pos %.0f %.0f %.0f dir %.2f %.2f %.2f range %.0f att %.4f %.5f %.7f", l.position[3], l.diffuse[0], l.diffuse[1], l.diffuse[2], l.ambient[0], l.ambient[1], l.ambient[2], l.position[0], l.position[1], l.position[2], l.direction[0], l.direction[1], l.direction[2], l.direction[3], l.attenuation[0], l.attenuation[1], l.attenuation[2]);
+        }
+    }
     bound_caster(command, vertices);
     // Select a wrapped single-stage world surface only. Apply the same UV
     // transform as fixed_vertex before deciding if a material repeats.
@@ -4193,6 +4331,12 @@ static void submit(const Gpu_draw& draw, std::span<const Gpu_vertex> vertices, s
         if (const auto* lamps = SDL_getenv("HM2_NO_LAMPS") ? nullptr : vertex_lamps(address, vertices.front()))
         {
             trace.scene->add_lamps(trace.view, *lamps);
+            if (SDL_getenv("HM2_LIGHTS") && (pictures_shown == 1410 || pictures_shown == 1484))
+                for (const Lamp& l : *lamps)
+                {
+                    const float* m = trace.view; const float* q = l.centre;
+                    log_line("LAMP %llu at %.0f %.0f %.0f colour %.3f %.3f %.3f inner %.0f radius %.0f tint %08x", pictures_shown, q[0]*m[0]+q[1]*m[4]+q[2]*m[8]+m[12], q[0]*m[1]+q[1]*m[5]+q[2]*m[9]+m[13], q[0]*m[2]+q[1]*m[6]+q[2]*m[10]+m[14], l.colour[0], l.colour[1], l.colour[2], l.inner, l.radius, vertices.front().diffuse);
+                }
         }
         const Gpu_texture* t = draw.textures[0];
         const Gpu_texture* values = t ? (t->properties ? t->properties : t->material) : nullptr;
@@ -4488,6 +4632,10 @@ void gpu_present(Gpu_texture* target)
         SDL_EndGPUCopyPass(pass);
         if (!SDL_SubmitGPUCommandBuffer(buffer))
             failed("submitting the picture");
+        std::swap(drawn_world, shown_world);
+        drawn_world.ready = false;
+        if (target->paged)
+            shown_world.ready = false;
         frame_stats_picture();
         number = ++shown_number;
         capture(number);
@@ -4614,6 +4762,9 @@ void write_screenshot(SDL_Surface* surface)
 void finish_show(SDL_GPUCommandBuffer* buffer, std::unique_lock<std::mutex>& hold)
 {
     SDL_SubmitGPUCommandBuffer(buffer);
+    // The vendor may sleep here, which holds the game's next picture back until the display is ready for it.
+    if (frame_generation::active())
+        frame_generation::begin_frame();
     displayed_number = shown_number;
     hold.unlock();
     shown_signal.notify_all();
@@ -4733,9 +4884,29 @@ void gpu_show()
     // The picture keeps its shape, with black bars where the window's differs.
     uint32_t place[4];
     host_picture_rect(width, height, place);
-    SDL_GPUGraphicsPipeline*& pipeline = present_pipelines[SDL_GetGPUSwapchainTextureFormat(device, host_window())];
+    const SDL_GPUTextureFormat format = SDL_GetGPUSwapchainTextureFormat(device, host_window());
+    SDL_GPUGraphicsPipeline*& pipeline = present_pipelines[format];
     if (!pipeline)
-        pipeline = screen_pipeline(present_fragment, SDL_GetGPUSwapchainTextureFormat(device, host_window()), false);
+        pipeline = screen_pipeline(present_fragment, format, false);
+    if (frame_generation::active())
+    {
+        const World_picture& world = shown_world;
+        if (world.ready)
+        {
+            if (!window_plain || window_plain_width != width || window_plain_height != height || window_plain_format != format)
+            {
+                if (window_plain)
+                    SDL_ReleaseGPUTexture(device, window_plain);
+                window_plain = world_texture(format, width, height, SDL_GPU_TEXTUREUSAGE_SAMPLER | SDL_GPU_TEXTUREUSAGE_COLOR_TARGET);
+                window_plain_width = width;
+                window_plain_height = height;
+                window_plain_format = format;
+            }
+            // The same pass as the finished picture, so the two differ only where the HUD is.
+            draw_screen(buffer, pipeline, window_plain, false, {world.plain}, {window_white, 1 / game->options.gamma, 0, 0}, place);
+        }
+        frame_generation::prepare(buffer, world.ready ? &world.frame : nullptr, world.depth, world.motion, window_plain, place, window_white * window_headroom);
+    }
     draw_screen(buffer, pipeline, swapchain, false, {shown}, {window_white, 1 / game->options.gamma, 0, 0}, place);
     finish_show(buffer, hold);
 }

@@ -1,5 +1,6 @@
 #include "frame_stats.h"
 #include "upscaling.h"
+#include "frame_generation.h"
 #include "game.h"
 #include <SDL3/SDL.h>
 #include <algorithm>
@@ -10,7 +11,7 @@ namespace
 {
 constexpr uint64_t title_interval_ns = 500000000;
 
-// Published by the timestamp patch in the bundled SDL build, which is Dino Crisis 2's: GPU time of every finished
+// Published by the timestamp patch in the bundled SDL build (tools/patch_sdl.py): GPU time of every finished
 // command buffer, cumulative. Its present count stays 0 here, as the window's picture is a blit without a render
 // pass, so the time is divided by the pictures shown.
 constexpr const char* gpu_timing = "dc2.gpu.timing";
@@ -37,6 +38,7 @@ struct Title_stats
     uint64_t last_title = 0;
     uint64_t pictures = 0;
     uint64_t gpu_elapsed = 0;
+    uint64_t generated = 0;
 };
 Title_stats stats;
 
@@ -93,6 +95,7 @@ void frame_stats_shown()
         samples = {};
     }
     const uint64_t elapsed = (uint64_t)SDL_GetNumberProperty(gpu, gpu_elapsed_ns, 0);
+    const uint64_t generated = frame_generation::generated_frames();
     if (stats.last_title)
     {
         const double pictures = (double)stats.pictures;
@@ -101,9 +104,12 @@ void frame_stats_shown()
         char gpu_text[32] = "n/a";
         if (SDL_GetBooleanProperty(gpu, gpu_timing, false) && elapsed > stats.gpu_elapsed)
             std::snprintf(gpu_text, sizeof(gpu_text), "%.2f ms", (double)(elapsed - stats.gpu_elapsed) / pictures / 1e6);
-        char title[256];
-        std::snprintf(title, sizeof(title), "%s \xE2\x80\x94 %.0f FPS - %.2f ms (CPU %.2f ms, peak %.1f, GPU %s)%s", window_title, 1000.0 / frame_ms, frame_ms, cpu_ms, cpu.peak_ns / 1e6, gpu_text, Upscaler::status());
+        char title[320], rate[64];
+        std::snprintf(rate, sizeof(rate), "%.0f FPS", 1000.0 / frame_ms);
+        if (generated > stats.generated)
+            std::snprintf(rate, sizeof(rate), "%.0f FPS, %.0f drawn", 1000.0 / frame_ms * (pictures + (double)(generated - stats.generated)) / pictures, 1000.0 / frame_ms);
+        std::snprintf(title, sizeof(title), "%s \xE2\x80\x94 %s - %.2f ms (CPU %.2f ms, peak %.1f, GPU %s)%s%s", window_title, rate, frame_ms, cpu_ms, cpu.peak_ns / 1e6, gpu_text, Upscaler::status(), frame_generation::status().c_str());
         SDL_SetWindowTitle(window, title);
     }
-    stats = {now, 0, elapsed};
+    stats = {now, 0, elapsed, generated};
 }

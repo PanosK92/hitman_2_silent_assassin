@@ -2,8 +2,10 @@
 #include "uncensored.h"
 #include "release/cache.h"
 #include "release_identity.h"
+#include "frame_generation.h"
 #include "recompilation_launcher.h"
 #include "settings.h"
+#include <algorithm>
 #include <cmath>
 #include <iterator>
 #include <stdexcept>
@@ -22,7 +24,7 @@ const Section sections[] =
     {L"Sound", L"Volumes and subtitles", L"\xE767"},
     {L"Controls", L"Mouse and controller", L"\xE962"},
     {L"Mods", L"Optional gameplay changes", L"\xE7B8"},
-    {L"Cut Content", L"Select a restoration to read its story. Each uses material from your own copy of the game.", L"\xE8C6"},
+    {L"Cut Content", L"Select a restoration to read its story.", L"\xE8C6"},
     {L"Bug fixes", L"Corrections to the original game", L"\xE73E"},
     {L"Cheats", L"Live gameplay shortcuts. Mission progress and inventory can be saved.", L"\xE945"},
     {L"Maintenance", L"Package cleanup", L"\xE90F"},
@@ -30,7 +32,7 @@ const Section sections[] =
 
 const std::map<std::string, const wchar_t*> labels =
 {
-    {"display", L"Monitor"}, {"window_mode", L"Window mode"}, {"aspect_ratio", L"Aspect ratio"}, {"resolution", L"Resolution"}, {"vsync", L"VSync"}, {"advanced_renderer", L"Advanced renderer"}, {"upscaler", L"Upscaling"}, {"upscaler_quality", L"Upscaling quality"}, {"hdr", L"HDR"}, {"ambient_occlusion", L"Ambient occlusion"}, {"shadows", L"Real-time shadows"}, {"custom_textures", L"Load custom textures"}, {"frame_limit", L"FPS limit"}, {"gamma", L"Gamma"}, {"skip_intros", L"Skip intros"},
+    {"display", L"Monitor"}, {"window_mode", L"Window mode"}, {"aspect_ratio", L"Aspect ratio"}, {"resolution", L"Resolution"}, {"vsync", L"VSync"}, {"advanced_renderer", L"Advanced renderer"}, {"upscaler", L"Upscaling"}, {"upscaler_quality", L"Upscaling quality"}, {"frame_generation", L"Frame generation"}, {"hdr", L"HDR"}, {"ambient_occlusion", L"Ambient occlusion"}, {"shadows", L"Real-time shadows"}, {"custom_textures", L"Load custom textures"}, {"frame_limit", L"FPS limit"}, {"gamma", L"Gamma"}, {"skip_intros", L"Skip intros"},
     {"hd_fonts", L"HD fonts"}, {"screen_space_shadows", L"Screen-space shadows"}, {"tessellation", L"Tessellation"}, {"grass", L"3D grass"},
     {"aether_gi", L"Aether GI (path tracing)"},
     {"motion_blur", L"Motion blur"},
@@ -85,6 +87,7 @@ const std::map<std::string, std::map<std::string, const wchar_t*>> choice_labels
     {"frame_limit", {{"0", L"Unlimited"}}},
     {"upscaler", {{"off", L"Off (native)"}, {"dlss", L"NVIDIA DLSS"}, {"xess", L"Intel XeSS"}, {"fsr", L"AMD FSR"}}},
     {"upscaler_quality", {{"native_aa", L"Native AA / DLAA"}, {"ultra_quality_plus", L"Ultra Quality Plus"}, {"ultra_quality", L"Ultra Quality"}, {"quality", L"Quality"}, {"balanced", L"Balanced"}, {"performance", L"Performance"}, {"ultra_performance", L"Ultra Performance"}}},
+    {"frame_generation", {{"2", L"2\u00D7"}, {"3", L"3\u00D7"}, {"4", L"4\u00D7"}, {"5", L"5\u00D7"}, {"6", L"6\u00D7"}}},
     {"backend", {{"direct3d12", L"DirectX 12"}}},
     {"texture_resolution", {{"3", L"Low"}, {"2", L"Medium"}, {"1", L"High"}, {"0", L"Highest"}}},
     {"object_detail", {{"0", L"Low"}, {"1", L"Medium"}, {"2", L"High"}}},
@@ -206,15 +209,13 @@ std::vector<Field> restore()
                 "Start Kirov Park Meeting and use Take clothes on a fallen guard. The two soldiers can now supply uniforms "
                 "and the three bodyguards give you the suit they wear.";
         else if (f.key == "uncensored")
-            f.help = std::string(uncensored_ready(uncensored_folder()) ? "Ready: your 1.01 files were found." : "Not active yet: no complete English 1.01 files were found.") +
-                "\n\nSteam sells version 1.02, which edits the three Gurdwara missions. This brings back the 2002 originals from version 1.01.\n\n"
-                "Temple City Ambush: five female cult members, the word gurdwara in the briefing and dialogue, cries to Kali, "
-                "a slur by Agent Smith that 1.02 mutes, and the logo on an assassin's cap.\n\n"
-                "The Death of Hannelore: three bottles, a guard's line and the original posters and PharmaShiva boxes.\n\n"
-                "Terminal Hospitality: Hindu gods on the temple carvings, posters and PharmaShiva boxes, plus two spoken lines. "
-                "1.02 shows bare stone and the cult leader's face.\n\n"
-                "Copy streams.wav and the Scenes folder from your own 1.01 game, such as the GOG release, into a folder named uncensored "
-                "beside this program. Every other mission keeps using your Steam files. A save made inside one of these missions keeps the version "
+            f.help = std::string(uncensored_ready(uncensored_folder()) ? "Ready." : "Not active yet: the restoration files are missing from this package.") +
+                "\n\nSteam's version 1.02 edits the three Gurdwara missions. This brings back the original scenes.\n\n"
+                "Temple City Ambush: five female cult members, gurdwara in the briefing, the Kali lines, "
+                "and a slur that 1.02 mutes.\n\n"
+                "The Death of Hannelore: three bottles, a guard's line, and the original posters and boxes.\n\n"
+                "Terminal Hospitality: the Hindu carvings, posters and PharmaShiva boxes, plus two spoken lines.\n\n"
+                "Every other mission keeps using your Steam files. A save made inside one of these missions keeps the version "
                 "it was made in, so restart the mission after switching.";
         f.summary = summaries.count(f.key) ? summaries.at(f.key) : wide(setting.help);
         f.initial = setting.initial;
@@ -223,7 +224,7 @@ std::vector<Field> restore()
         f.rank = (int)fields.size();
         // watch_settings in host.cpp takes these over.
         const bool models = f.key == "remastered_weapons" || f.key == "remaster_props";
-        f.live = section == "cheats" || models || (section == "graphics" && f.key != "upscaler" && f.key != "upscaler_quality") || section == "camera" || f.key == "gamma" || f.key == "screenshots" || f.key == "controller";
+        f.live = section == "cheats" || models || (section == "graphics" && f.key != "upscaler" && f.key != "upscaler_quality" && f.key != "frame_generation") || section == "camera" || f.key == "gamma" || f.key == "screenshots" || f.key == "controller";
         f.immediate = models || section == "cheats";
         f.restart = !f.live;
         f.choices = setting.choices;
@@ -268,10 +269,35 @@ std::wstring slider_text(const Field& f)
     return wide(f.value) + (f.section == "sound" ? L"%" : f.key == "field_of_view" ? L"\x00B0" : f.key == "camera_distance" ? L" m" : L"");
 }
 
+// Offers only what the chosen upscaler can do on this PC's GPU.
+void refresh(std::vector<Field>& fields, const Field*)
+{
+    const auto find = [&](const char* key) -> Field& { return *std::find_if(fields.begin(), fields.end(), [&](const Field& f) { return f.key == key; }); };
+    const std::string upscaler = find("backend").value == "vulkan" ? "off" : find("upscaler").value;
+    const unsigned most = frame_generation::maximum_multiplier(upscaler);
+    Field& generation = find("frame_generation");
+    generation.unavailable = most < 2;
+    generation.summary = most > 1 ? L"Adds pictures for smoother motion. Up to " + std::to_wstring(most) + L"\u00D7 with this upscaler. Auto fits your monitor and FPS limit." :
+                         find("backend").value == "vulkan" ? L"Needs DirectX 12." :
+                         upscaler == "off" ? L"Choose an upscaler first." : L"DLSS frame generation needs an RTX 40 or 50. Choose FSR or XeSS as the upscaler instead.";
+    // Without an upscaler the choice stays for when one returns.
+    if (upscaler == "off")
+        return;
+    generation.choices = {"off"};
+    if (most > 1)
+        generation.choices.push_back("auto");
+    for (unsigned i = 2; i <= most; ++i)
+        generation.choices.push_back(std::to_string(i));
+    if (std::find(generation.choices.begin(), generation.choices.end(), generation.value) == generation.choices.end())
+        generation.value = generation.choices.back();
+}
+
 Config configuration()
 {
     Config config;
-    config.title = L"Hitman 2: Silent Assassin v" RELEASE_WIDE(RELEASE_VERSION);
+    // Local builds carry the placeholder version 0.0, which also keeps the updater from replacing them.
+    const bool local_build = std::wstring_view(RELEASE_WIDE(RELEASE_VERSION)) == L"0.0";
+    config.title = local_build ? L"Hitman 2: Silent Assassin (local build)" : L"Hitman 2: Silent Assassin v" RELEASE_WIDE(RELEASE_VERSION);
     config.hero_resource = 5;
     config.wordmark = L"HITMAN 2";
     config.subtitle = L"SILENT ASSASSIN";
@@ -288,6 +314,7 @@ Config configuration()
     config.merge_settings = true;
     config.restore = restore;
     config.save = save;
+    config.refresh = refresh;
     config.segment_label = segment_label;
     config.summary = [](const Field& f) { return f.summary; };
     config.slider_text = slider_text;

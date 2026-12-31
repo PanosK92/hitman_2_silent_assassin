@@ -61,6 +61,7 @@ int play(int argc, char** argv)
     game->options.advanced_renderer = settings["advanced_renderer"] == "true";
     game->options.upscaler = settings["upscaler"];
     game->options.upscaler_quality = settings["upscaler_quality"];
+    game->options.frame_generation = settings["frame_generation"];
     game->options.hdr = settings["hdr"] == "true";
     game->options.ambient_occlusion = settings["ambient_occlusion"] == "true";
     game->options.shadows = settings["shadows"] == "true";

@@ -44,6 +44,7 @@ struct Options
     void set_cheats(const Settings& settings);
     bool motion_blur = false;
     std::string upscaler = "off", upscaler_quality = "quality";
+    std::string frame_generation = "off"; // off, auto, or the pictures shown for each one drawn
     bool ambient_occlusion = false;
     bool shadows = false;
     bool screen_space_shadows = false;
@@ -72,7 +73,7 @@ struct Options
     bool restored_rosary = true;
     bool poison_syringe = true;
     bool restored_disguises = true;
-    bool uncensored = true; // the 1.01 Gurdwara missions, when the player supplies them
+    bool uncensored = true; // the original Gurdwara missions, from the files inside the executable
     bool custom_textures = false; // the player's, from the textures folder
     bool save_textures = false;  // the game's own, as PNG files in the cache; HM2_SAVE_TEXTURES
     bool realistic_bullet_speed = true;

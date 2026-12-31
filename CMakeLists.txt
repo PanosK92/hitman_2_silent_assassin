@@ -105,6 +105,27 @@ add_executable(hitman_2_silent_assassin
     "${X86_DIR}/cpu.cpp" "${X86_DIR}/win32/memory.cpp" "${X86_DIR}/win32/imports.cpp" resources/app.rc)
 include(tools/upscaling.cmake)
 include(tools/standalone.cmake)
+# The GitHub release is the executable alone, so the Gurdwara restoration files travel inside it.
+set(hm2_uncensored "${CMAKE_SOURCE_DIR}/.local/uncensored/files_1.01")
+if(EXISTS "${hm2_uncensored}/streams.wav")
+    set(hm2_uncensored_zip "${CMAKE_CURRENT_BINARY_DIR}/uncensored.zip")
+    set(hm2_uncensored_rc "${CMAKE_CURRENT_BINARY_DIR}/uncensored.rc")
+    execute_process(COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_SOURCE_DIR}/tools/pack_uncensored.py" "${hm2_uncensored}" "${CMAKE_CURRENT_BINARY_DIR}" COMMAND_ERROR_IS_FATAL ANY)
+    add_custom_command(OUTPUT "${hm2_uncensored_zip}" "${hm2_uncensored_rc}"
+        COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_SOURCE_DIR}/tools/pack_uncensored.py" "${hm2_uncensored}" "${CMAKE_CURRENT_BINARY_DIR}"
+        DEPENDS tools/pack_uncensored.py
+                "${hm2_uncensored}/streams.wav"
+                "${hm2_uncensored}/Scenes/C6-1/C6-1_Briefing.WHD" "${hm2_uncensored}/Scenes/C6-1/C6-1_Briefing.ZIP"
+                "${hm2_uncensored}/Scenes/C6-1/C6-1__MAIN.WAV" "${hm2_uncensored}/Scenes/C6-1/C6-1__MAIN.WHD" "${hm2_uncensored}/Scenes/C6-1/C6-1__MAIN.ZIP"
+                "${hm2_uncensored}/Scenes/C6-2/C6-2_Briefing.WHD" "${hm2_uncensored}/Scenes/C6-2/C6-2_Briefing.ZIP"
+                "${hm2_uncensored}/Scenes/C6-2/C6-2__MAIN.WHD" "${hm2_uncensored}/Scenes/C6-2/C6-2__MAIN.ZIP"
+                "${hm2_uncensored}/Scenes/C6-3/C6-3_Briefing.WHD" "${hm2_uncensored}/Scenes/C6-3/C6-3_Briefing.ZIP"
+                "${hm2_uncensored}/Scenes/C6-3/C6-3_CUT_UNFindsNuke.WHD" "${hm2_uncensored}/Scenes/C6-3/C6-3_CUT_UNFindsNuke.ZIP"
+                "${hm2_uncensored}/Scenes/C6-3/C6-3__MAIN.WHD" "${hm2_uncensored}/Scenes/C6-3/C6-3__MAIN.ZIP"
+        VERBATIM)
+    target_sources(hitman_2_silent_assassin PRIVATE "${hm2_uncensored_rc}")
+    set_source_files_properties("${hm2_uncensored_rc}" PROPERTIES OBJECT_DEPENDS "${hm2_uncensored_zip}")
+endif()
 target_sources(hitman_2_silent_assassin PRIVATE src/release.cpp src/crash.cpp)
 target_compile_definitions(hitman_2_silent_assassin PRIVATE HM2_VERSION="${HM2_VERSION}")
 target_link_libraries(hitman_2_silent_assassin PRIVATE winhttp bcrypt dbghelp dxgi comctl32 shell32 ole32)

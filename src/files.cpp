@@ -173,7 +173,7 @@ uint32_t CreateFileA(Cpu& c)
     d3d8_enter_scene(c, name);
     const uint32_t handle = next_handle;
     next_handle += 4;
-    log_line("CreateFileA(\"%s\") = 0x%x%s", name.c_str(), handle, changes ? " (written to userdata)" : "");
+    log_line("CreateFileA(\"%s\") = 0x%x%s", name.c_str(), handle, changes ? " (written to userdata)" : source != own && source != original ? " (uncensored)" : "");
     files[handle] = std::move(file);
     thread_last_error() = 0;
     return ret_stdcall(c, handle, 7);

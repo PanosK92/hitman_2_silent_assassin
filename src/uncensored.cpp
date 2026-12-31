@@ -6,7 +6,10 @@
 #include <atomic>
 #include <cctype>
 #include <fstream>
+#include <miniz.h>
 #include <optional>
+#include <vector>
+#include <windows.h>
 
 namespace
 {
@@ -112,7 +115,38 @@ uint32_t groups_with_text(Cpu& c, uint32_t pc)
 
 fs::path uncensored_folder()
 {
-    return recompilation_launcher::executable().parent_path() / "uncensored";
+    const fs::path folder = recompilation_launcher::executable().parent_path() / "cache" / "uncensored";
+    if (uncensored_ready(folder))
+        return folder;
+    const HRSRC entry = FindResourceW(nullptr, MAKEINTRESOURCEW(8), MAKEINTRESOURCEW(10));
+    const DWORD size = entry ? SizeofResource(nullptr, entry) : 0;
+    const auto* data = size ? static_cast<const char*>(LockResource(LoadResource(nullptr, entry))) : nullptr;
+    if (!data)
+        return folder;
+    mz_zip_archive zip{};
+    if (!mz_zip_reader_init_mem(&zip, data, size, 0))
+        return folder;
+    for (mz_uint i = 0; i < mz_zip_reader_get_num_files(&zip); ++i)
+    {
+        mz_zip_archive_file_stat info{};
+        if (!mz_zip_reader_file_stat(&zip, i, &info))
+            break;
+        const fs::path name = fs::u8path(info.m_filename);
+        if (name.has_root_path() || std::find(name.begin(), name.end(), "..") != name.end())
+            break;
+        const fs::path file = folder / name;
+        std::error_code error;
+        fs::create_directories(file.parent_path(), error);
+        std::vector<char> bytes(static_cast<size_t>(info.m_uncomp_size));
+        if (!mz_zip_reader_extract_to_mem(&zip, i, bytes.data(), bytes.size(), 0))
+            break;
+        std::ofstream out(file, std::ios::binary);
+        out.write(bytes.data(), (std::streamsize)bytes.size());
+        if (!out)
+            break;
+    }
+    mz_zip_reader_end(&zip);
+    return folder;
 }
 
 bool uncensored_ready(const fs::path& folder)
@@ -147,7 +181,7 @@ fs::path uncensored_file(const fs::path& relative)
     {
         const bool wanted = mission && saved_version.value_or(game->options.uncensored);
         if (wanted && saved_version && !ready)
-            fatal("This save was made in an uncensored mission. Put the 1.01 files back in the uncensored folder to load it, or restart the mission.");
+            fatal("This save was made in an uncensored mission. The restoration files could not be unpacked from this executable. Restart the mission, or download the executable again.");
         old_scene = wanted && ready;
         if (name.ends_with("__main.zip"))
             saved_version.reset();

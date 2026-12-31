@@ -2,8 +2,8 @@
 #include "game.h"
 #include <filesystem>
 
-// Steam's 1.02 edits the three Gurdwara missions. The Uncensored option runs them from the player's own 1.01 files instead,
-// kept in a folder beside the executable.
+// Steam's 1.02 edits the three Gurdwara missions. The Uncensored option runs them from the original scene files
+// carried inside the executable and unpacked into the cache.
 std::filesystem::path uncensored_folder();
 // Whether that folder holds everything the option needs.
 bool uncensored_ready(const std::filesystem::path& folder);

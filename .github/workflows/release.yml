@@ -64,7 +64,7 @@ jobs:
           } catch {
             throw 'Could not download private inputs. Check BUILD_INPUTS_URL and sharing permissions.'
           }
-          if ((Get-FileHash .local/inputs.zip).Hash -ne '02df7171e25d8fd3ae72637f4b20ae5bf78dfa862fb1586d4cd5938de39a27ed') {
+          if ((Get-FileHash .local/inputs.zip).Hash -ne '3976d22ccf1c997205a183dd6cef8e06acf6f8e46556ab7242380c5c05359baa') {
             throw 'Unexpected private archive. Verify the supported Steam build and patched SDL3.'
           }
           python -m zipfile -e .local/inputs.zip .
@@ -131,7 +131,7 @@ jobs:
             echo
             echo 'Download hitman_2_silent_assassin_windows.exe to a writable folder. Start Steam with your English copy of Hitman 2: Silent Assassin installed. Run the launcher and select hitman2.exe if prompted.'
             echo
-            echo 'Existing installations can update directly in the launcher. No original game files are included.'
+            echo 'Existing installations can update directly in the launcher. The executable carries the original Gurdwara restoration files.'
             echo
             python3 - <<'PY'
           import os

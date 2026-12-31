@@ -84,6 +84,7 @@ Both shots were taken in 4K with a 90° field of view and the camera 3 metres be
 - **Terrain.** Grass adds individual blades to grassy surfaces. Tessellation smooths the outline of selected cliffs in Sicily.
 - **Light and shadow.** Real-time shadows follow moving objects. Enable volumetric lighting to see shafts of sunlight between the cypress trees. Aether GI adds bounced light on Direct3D 12 GPUs with DXR 1.1.
 - **Upscaling.** Choose DLSS, FSR or XeSS on supported Direct3D 12 hardware. Modes range from native antialiasing to Ultra Performance. Unsupported selections fall back to native resolution.
+- **Frame generation.** Show extra pictures between the drawn ones, made by the upscaler you chose. DLSS reaches 6× on RTX 50 cards and 2× on RTX 40. XeSS reaches 4× on Intel GPUs and 2× on others. FSR offers 2×. Auto picks a multiplier that fills your monitor's refresh rate. It needs Direct3D 12 and the advanced renderer. DLSS also needs Hardware-accelerated GPU scheduling in Windows. Motion looks smoother, but controls do not respond faster.
 - **Motion blur.** Moving objects and camera pans blur independently. The HUD and menus stay sharp.
 - **Display and text.** Choose the original 4:3 view or switch to 16:10, 16:9 or 21:9. HD fonts redraw menu text, subtitles and the HUD at high resolution. F10 saves a numbered PNG beside the executable, converting HDR to sRGB.
 
@@ -126,6 +127,7 @@ The English game files contain thirteen recordings for the confession at Gontran
 - **Rosary and poison syringe.** Both names survived in the inventory files. I reconstructed the rosary using the fibre wire slot and brought back the syringe using unused injection animations. Their original placement remains unknown. The new models require separate assets.
 - **Hidden Valley Gauntlet.** The game retains a shared title and numbered terrain sections across two maps. This reconstruction links Hidden Valley and At the Gates, carrying health, remaining saves and statistics into the second mission. You still load the second map, then see one results screen at the castle.
 - **Kirov Park Meeting.** Two soldiers now supply their missing uniforms. Three bodyguards give you the suits they actually wear, using disguises already present in the mission.
+- **Uncensored.** Steam's version 1.02 edits the three Gurdwara missions. This brings back the original scenes: five female cult members, gurdwara in the briefing, the Kali lines and a muted slur in Temple City Ambush; three bottles, a guard's line and the original posters and boxes in The Death of Hannelore; and the Hindu carvings, posters, PharmaShiva boxes and two spoken lines in Terminal Hospitality. Only those three missions change. A save made inside one keeps the version it was made in.
 
 ## Bug fixes and cheats
 
@@ -140,7 +142,7 @@ Both bullet fixes start enabled. Cheats start off and can be switched on individ
 
 ### Which Hitman game do I need?
 
-You need version 1.02 of the English Steam edition of Hitman 2: Silent Assassin, released in 2002. HITMAN 2 from 2018 is a different game.
+You need version 1.02 of the English Steam edition of Hitman 2: Silent Assassin, released in 2002. HITMAN 2 from 2018 is a different game. A downgraded copy will not start. Keep 1.02 installed and use the Uncensored option for the original Gurdwara missions.
 
 ### Can I play with the original settings?
 
@@ -156,7 +158,7 @@ Choose **Open crash folder**. Review the `.txt` report and `.dmp` memory dump wi
 
 ## Building from source
 
-For a Windows x64 build you need the English Steam release (v1.02), Visual Studio 2026 with Desktop development with C++ and the x86 and x64 MSVC tools, CMake, the Windows SDK and the Vulkan SDK. Use Python 3.13 with Capstone 5.0.7 and Unicorn 2.1.4. You also need the patched SDL 3.4.18 development package in `.local/SDL3-3.4.18`. That package is a separate build dependency. Players only need the release executable and their Steam installation.
+For a Windows x64 build you need the English Steam release (v1.02), Visual Studio 2026 with Desktop development with C++ and the x86 and x64 MSVC tools, CMake, the Windows SDK and the Vulkan SDK. Use Python 3.13 with Capstone 5.0.7 and Unicorn 2.1.4. You also need the patched SDL 3.4.18 development package in `.local/SDL3-3.4.18`. Put the official development package there and run `tools/build_sdl.ps1` to patch its DLL. Players only need the release executable and their Steam installation.
 
 With Steam running, open PowerShell in this checkout and run the following commands.
 
@@ -175,4 +177,4 @@ Maintainers can prepare the private archive with `py -3.13 tools/pack_ci_inputs.
 
 ## Legal notice
 
-This unofficial project requires your own copy of Hitman 2: Silent Assassin. The original game, its levels, artwork and recordings are not included. IO Interactive developed the 2002 game and Eidos Interactive published it. This project is independent of both companies.
+This unofficial project requires your own copy of Hitman 2: Silent Assassin. The executable carries the original Gurdwara restoration files. The rest of the original game is not included. IO Interactive developed the 2002 game and Eidos Interactive published it. This project is independent of both companies.

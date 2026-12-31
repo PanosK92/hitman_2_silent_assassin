@@ -29,9 +29,31 @@ template<typename T> T function(HMODULE module, const char* name)
     return reinterpret_cast<T>(address);
 }
 
+void check(bool success, const char* step, unsigned code)
+{
+    if (!success)
+        throw std::runtime_error(std::string(step) + " failed, code " + std::to_string(code));
+}
+void ngx(NVSDK_NGX_Result result) { check(NVSDK_NGX_SUCCEED(result), "NVIDIA NGX", result); }
+void intel(xess_result_t result) { check(result >= 0, "Intel XeSS", result); }
+void amd(ffxReturnCode_t result) { check(result == FFX_API_RETURN_OK, "AMD FSR", result); }
+
+float halton(unsigned index, unsigned base)
+{
+    float value = -0.5f, weight = 1;
+    while (index)
+    {
+        weight /= base;
+        value += weight * (index % base);
+        index /= base;
+    }
+    return value;
+}
+}
+
 // Only extract the selected runtime. Compare the full contents to the pinned
 // resource before loading, even when a previous build used the same file name.
-fs::path extract(int id, const wchar_t* filename)
+fs::path upscaling_file(int id, const wchar_t* filename)
 {
     const fs::path directory = game->cache / "upscaling";
     for (const auto& path : {game->cache, directory})
@@ -74,28 +96,6 @@ fs::path extract(int id, const wchar_t* filename)
         throw std::runtime_error("Cannot update upscaling cache file");
     }
     return file;
-}
-
-void check(bool success, const char* step, unsigned code)
-{
-    if (!success)
-        throw std::runtime_error(std::string(step) + " failed, code " + std::to_string(code));
-}
-void ngx(NVSDK_NGX_Result result) { check(NVSDK_NGX_SUCCEED(result), "NVIDIA NGX", result); }
-void intel(xess_result_t result) { check(result >= 0, "Intel XeSS", result); }
-void amd(ffxReturnCode_t result) { check(result == FFX_API_RETURN_OK, "AMD FSR", result); }
-
-float halton(unsigned index, unsigned base)
-{
-    float value = -0.5f, weight = 1;
-    while (index)
-    {
-        weight /= base;
-        value += weight * (index % base);
-        index /= base;
-    }
-    return value;
-}
 }
 
 struct Upscaler::Context
@@ -164,8 +164,8 @@ struct Upscaler::Context
             throw std::runtime_error("Selected quality mode is unsupported by this upscaler");
         if (provider == "xess")
         {
-            extract(104, L"xess-license.txt");
-            module = LoadLibraryExW(extract(103, L"libxess.dll").c_str(), nullptr, flags);
+            upscaling_file(104, L"xess-license.txt");
+            module = LoadLibraryExW(upscaling_file(103, L"libxess.dll").c_str(), nullptr, flags);
             destroy = function<decltype(destroy)>(module, "xessDestroyContext");
             execute = function<decltype(execute)>(module, "xessD3D12Execute");
             intel(function<decltype(&xessD3D12CreateContext)>(module, "xessD3D12CreateContext")(device, &xe));
@@ -188,8 +188,8 @@ struct Upscaler::Context
         }
         else if (provider == "fsr")
         {
-            extract(106, L"fsr-license.md");
-            module = LoadLibraryExW(extract(105, L"amd_fidelityfx_upscaler_dx12.dll").c_str(), nullptr, flags);
+            upscaling_file(106, L"fsr-license.md");
+            module = LoadLibraryExW(upscaling_file(105, L"amd_fidelityfx_upscaler_dx12.dll").c_str(), nullptr, flags);
             destroy_fsr = function<PfnFfxDestroyContext>(module, "ffxDestroyContext");
             dispatch_fsr = function<PfnFfxDispatch>(module, "ffxDispatch");
             const float ratio = mode == "native_aa" ? 1.f : mode == "ultra_performance" ? 3.f :
@@ -212,12 +212,12 @@ struct Upscaler::Context
         }
         else
         {
-            extract(102, L"dlss-license.txt");
-            auto directory = extract(101, L"nvngx_dlss.dll").parent_path();
+            upscaling_file(102, L"dlss-license.txt");
+            auto directory = upscaling_file(101, L"nvngx_dlss.dll").parent_path();
             const wchar_t* path = directory.c_str();
             NVSDK_NGX_FeatureCommonInfo info = {};
             info.PathListInfo = {&path, 1};
-            ngx(NVSDK_NGX_D3D12_Init_with_ProjectID("bedf35af-91b4-4116-8f8f-7c4c9ea3f64a", NVSDK_NGX_ENGINE_TYPE_CUSTOM,
+            ngx(NVSDK_NGX_D3D12_Init_with_ProjectID(ngx_project, NVSDK_NGX_ENGINE_TYPE_CUSTOM,
                                                      "1.0", path, device, &info));
             initialized = true;
             ngx(NVSDK_NGX_D3D12_GetCapabilityParameters(&parameters));
@@ -455,6 +455,11 @@ void Upscaler::next_frame(bool reset)
     const unsigned phases = std::max(1u, unsigned(8 * ratio * ratio));
     const unsigned index = p.frame++ % phases + 1;
     jitter = {halton(index, 2), halton(index, 3)};
+}
+
+Upscaler::Inputs Upscaler::inputs() const
+{
+    return {context->images[1], context->images[2], context->milliseconds};
 }
 
 SDL_GPUTexture* Upscaler::resolve(SDL_GPUCommandBuffer* buffer, SDL_GPUTexture* colour, SDL_GPUTexture* geometry, SDL_GPUTexture* motion,
