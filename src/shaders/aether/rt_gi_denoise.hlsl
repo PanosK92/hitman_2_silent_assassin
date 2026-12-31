@@ -88,11 +88,6 @@ void main_cs(uint3 thread_id : SV_DispatchThreadID, uint3 local_id : SV_GroupThr
     bool   leaf     = surface == 2u;
     float  cam_dist = length(pos - get_camera_position());
     float3 guide_n  = gs_guides[center.y][center.x].normal;
-    float3 view_dir = get_camera_position() - pos; // only the sign of the dot product matters
-    if (dot(guide_n, view_dir) < 0.0f)
-    {
-        guide_n = -guide_n;
-    }
 
     // geometry-guided color stopping: generous on fresh/moving pixels (cancels stochastic noise without boiling)
     // and symmetric in luminance so dark occluded pixels never edge-lock into black salt-and-pepper speckles
@@ -127,10 +122,6 @@ void main_cs(uint3 thread_id : SV_DispatchThreadID, uint3 local_id : SV_GroupThr
             continue;
 
         float3 nn = gs_guides[tap.y][tap.x].normal;
-        if (dot(nn, view_dir) < 0.0f)
-        {
-            nn = -nn;
-        }
         float ndot = dot(guide_n, nn);
         if (ndot <= (leaf ? 0.50f : 0.82f))
             continue;

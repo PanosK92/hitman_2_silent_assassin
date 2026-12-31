@@ -48,19 +48,9 @@ void main_cs(uint3 thread_id : SV_DispatchThreadID)
     float3 pos           = get_position(depth, render_uv_to_screen_uv(uv));
     float  cam_dist      = length(pos - get_camera_position());
     uint2  normal_packed = uint2(packed_normal(geometry[thread_id.xy].y), 0);
-    float3 shading_n     = gbuffer_unpack_normal(normal_packed);
+    float3 sample_n      = gbuffer_unpack_normal(normal_packed);
     bool   leaf          = rt_gi_leaf(normal_packed);
     float3 guide_n       = rt_gi_guide(normal_packed);
-    if (dot(guide_n, get_camera_position() - pos) < 0.0f)
-    {
-        guide_n = -guide_n;
-    }
-
-    float3 sample_n = shading_n;
-    if (dot(sample_n, get_camera_position() - pos) < 0.0f)
-    {
-        sample_n = guide_n;
-    }
 
     float  ao          = 1.0f;
     float3 eval_normal = sample_n;

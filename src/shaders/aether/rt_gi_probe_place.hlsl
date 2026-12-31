@@ -36,11 +36,6 @@ RtGiProbe rt_gi_make_probe_at_pixel(uint2 pixel, float2 full_resolution)
 
     probe.position      = get_position(depth, render_uv_to_screen_uv(uv));
     probe.depth         = depth;
-    float3 to_camera    = get_camera_position() - probe.position;
-    if (dot(normal, to_camera) < 0.0f)
-    {
-        normal = -normal;
-    }
     probe.normal        = normalize(normal);
     probe.screen_packed = rt_gi_pack_pixel(pixel);
     return probe;

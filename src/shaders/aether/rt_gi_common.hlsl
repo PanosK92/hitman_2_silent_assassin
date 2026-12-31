@@ -25,6 +25,10 @@ static const float rt_gi_max_samples     = 48.0f;
 static const float rt_gi_settled_samples = 10.0f;
 
 bool rt_gi_leaf(uint2 packed) { return false; }
+
+// fixed_fragment orients the vertex normal to the visible side of the triangle.
+// At grazing angles a smooth or mapped normal can point away from the eye.
+// Flipping it again puts ray origins inside the mesh and rejects valid history.
 float3 rt_gi_guide(uint2 packed) { return gbuffer_unpack_normal(packed); }
 
 // A surface moving with the camera has little screen motion or change in

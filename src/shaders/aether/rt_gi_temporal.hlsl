@@ -59,10 +59,6 @@ void main_cs(uint3 thread_id : SV_DispatchThreadID)
     bool   leaf          = rt_gi_leaf(normal_packed);
     float3 guide_n       = rt_gi_guide(normal_packed);
     float3 view_dir      = normalize(get_camera_position() - pos);
-    if (dot(guide_n, view_dir) < 0.0f)
-    {
-        guide_n = -guide_n;
-    }
     float n_dot_v = saturate(dot(guide_n, view_dir));
 
     // deterministic 8-tap geometry-guided 3x3 spatial gather (no odd/even frame oscillation):
@@ -94,10 +90,6 @@ void main_cs(uint3 thread_id : SV_DispatchThreadID)
         if (leaf != rt_gi_leaf(npack))
             continue;
         float3 nn = rt_gi_guide(npack);
-        if (dot(nn, view_dir) < 0.0f)
-        {
-            nn = -nn;
-        }
         float ndot = dot(guide_n, nn);
         if (ndot <= (leaf ? 0.50f : 0.78f))
             continue;
@@ -166,10 +158,6 @@ void main_cs(uint3 thread_id : SV_DispatchThreadID)
             float rel_err    = abs(expected_z - pz) / max(expected_z, 0.1f);
             uint2  prev_npack = uint2(packed_normal(old_geometry[thread_id.xy].y), 1);
             float3 prev_n     = rt_gi_guide(prev_npack);
-            if (dot(prev_n, view_dir) < 0.0f)
-            {
-                prev_n = -prev_n;
-            }
             if (!rt_gi_leaf(prev_npack) && rel_err <= 0.08f && dot(guide_n, prev_n) >= 0.80f)
             {
                 hist_color = hs.rgb;
@@ -214,10 +202,6 @@ void main_cs(uint3 thread_id : SV_DispatchThreadID)
                 if (leaf != rt_gi_leaf(prev_npack))
                     continue;
                 float3 prev_n = rt_gi_guide(prev_npack);
-                if (dot(prev_n, view_dir) < 0.0f)
-                {
-                    prev_n = -prev_n;
-                }
                 float ndot_prev = dot(guide_n, prev_n);
                 if (ndot_prev < (leaf ? 0.5f : 0.65f))
                     continue;
@@ -261,10 +245,6 @@ void main_cs(uint3 thread_id : SV_DispatchThreadID)
                     if (leaf != rt_gi_leaf(prev_npack))
                         continue;
                     float3 prev_n = rt_gi_guide(prev_npack);
-                    if (dot(prev_n, view_dir) < 0.0f)
-                    {
-                        prev_n = -prev_n;
-                    }
                     float ndot_prev = dot(guide_n, prev_n);
                     if (ndot_prev < 0.72f)
                         continue;
@@ -376,10 +356,6 @@ void main_cs(uint3 thread_id : SV_DispatchThreadID)
             if (leaf != rt_gi_leaf(npack))
                 continue;
             float3 nn = rt_gi_guide(npack);
-            if (dot(nn, view_dir) < 0.0f)
-            {
-                nn = -nn;
-            }
             float ndot = dot(guide_n, nn);
             if (ndot <= 0.78f)
                 continue;
