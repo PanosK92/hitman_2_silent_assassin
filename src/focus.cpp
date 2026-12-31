@@ -339,7 +339,7 @@ void hud_batch(Gpu_texture* target, uint32_t w, uint32_t h, Gpu_texture* image, 
     d.fragment.colour[0][1] = d.fragment.alpha[0][1] = 2;
     d.fragment.result[0][1] = 1;
     d.textures[0] = image;
-    d.samplers[0].magnify = d.samplers[0].minify = 2;
+    d.samplers[0].magnify = d.samplers[0].minify = d.samplers[0].mip = 2;
     d.samplers[0].address_u = d.samplers[0].address_v = 3;
     gpu_draw(d, vertices, indices);
 }

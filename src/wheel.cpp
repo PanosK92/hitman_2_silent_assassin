@@ -4,8 +4,12 @@
 #include "gear.h"
 #include "gpu.h"
 #include "host.h"
+#include <SDL3/SDL.h>
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <memory>
+#include <span>
 #include <windows.h>
 #include <objidl.h>
 #include <gdiplus.h>
@@ -27,12 +31,16 @@ struct Wheel
 {
     uint32_t hud = 0;
     std::vector<Item> items;
-    int current = 0, drawn = -1;
+    int current = 0;
     bool updated = false;
     int32_t last_x, last_y, last_scroll;
     float x = 0, y = 0;
     uint32_t held = 0;
     bool equip = false, cancel = false;
+    // What is on screen, easing towards the selection.
+    int page = -1;
+    float shown = 0, angle = 0, lift[slots] = {};
+    std::chrono::steady_clock::time_point drawn;
 };
 Wheel wheel;
 bool block_shot = false;
@@ -226,150 +234,60 @@ void wheel_update(Cpu& c, uint32_t hud)
     wheel.updated = true;
 }
 
-
 namespace
 {
 using namespace Gdiplus;
 
-// Scale-independent silhouettes. Match templates, not translated display names.
+// The cells of resources/wheel_icons.png, in the order of tools/wheel_icons.py.
 enum Icon
 {
-    binoculars, wire, bottle, key, blade, pistol, pistol_sd, paired, paired_silenced, rifle, equipment, icon_count
+    beretta, beretta_sd, ballers, ballers_sd, eagle, python, psm, ruger, sawn, shotgun, spas12, mp5, mp5sd, uzi, aksu, m4, m60, r93, dragunov, wa2000,
+    custom, barrett, crossbow, kitchen, combat, scalpel, katana, axe, golf, chloroform, fiber_wire, rosary, syringe, poison, smoke, remote, remote_case,
+    car_case, binoculars, lockpick, key, keycard, phone, device, goggles, flashlight, document, package, bottle, glass, lighter, camera, plate, briefcase,
+    money, icon_count
 };
 
-Icon symbol_for(const Item& item)
+struct Icon_match
 {
-    auto has = [&](const char* word) { return item.name.find(word) != std::string::npos; };
-    if (has("Binocular"))
-        return binoculars;
-    if (has("Fiber") || has("Wire"))
-        return wire;
-    if (has("Chloro") || has("Bottle") || has("Poison"))
-        return bottle;
-    if (has("LockPick") || has("Key"))
-        return key;
-    if (has("Knife") || has("Katana") || has("Sword") || has("Scalpel"))
-        return blade;
-    if (has("Beretta") || has("baller") || has("Eagle") || has("Revolver") || has("Pistol") || has("Python") || has("Ruger") || has("PSM"))
+    const char* part;
+    Icon icon;
+};
+
+// Template names, not translated display names. The first match wins, so the specific names come first.
+constexpr Icon_match icon_matches[] = {
+    {"Beretta92Silenced", beretta_sd}, {"Beretta", beretta}, {"HardballerSilenced", ballers_sd}, {"baller", ballers}, {"Eagle", eagle},
+    {"Python", python}, {"PSM", psm}, {"Ruger", ruger}, {"SawnOff", sawn}, {"Shotgun", shotgun}, {"Spas", spas12}, {"MP5SD", mp5sd}, {"MP5", mp5},
+    {"Uzi", uzi}, {"AKSU", aksu}, {"M4A1", m4}, {"M60", m60}, {"R93", r93}, {"Dragunov", dragunov}, {"WaltherCustom", custom}, {"Walther", wa2000},
+    {"Barrett", barrett}, {"RifleSniperCross", crossbow}, {"KitchenKnife", kitchen}, {"Knife", combat}, {"Scalpel", scalpel}, {"Sword", katana},
+    {"Katana", katana}, {"CombatAxe", axe}, {"Golf", golf}, {"Chloro", chloroform}, {"FiberWire", fiber_wire}, {"Rosary", rosary}, {"Fish", plate},
+    {"Syringe", syringe}, {"Poison", poison}, {"Smoke", smoke}, {"BombRemoteControl", remote}, {"BombRemote", remote_case}, {"Bomb", car_case},
+    {"Binocular", binoculars}, {"LockPick", lockpick}, {"KeyCard", keycard}, {"Badge", keycard}, {"Key", key}, {"Phone", phone},
+    {"Pager", device}, {"Device", device}, {"Transmitter", device}, {"Guidance", device}, {"SwitchPower", device}, {"Nightvision", goggles},
+    {"Flashlight", flashlight}, {"Lighter", lighter}, {"Map", document}, {"Note", document}, {"Invitation", document}, {"Cheque", document},
+    {"Combination", document}, {"Brochure", document}, {"Bottle", bottle}, {"DrinkingGlass", glass}, {"Camera", camera}, {"Sushi", plate},
+    {"Appetizer", plate}, {"MainCourse", plate}, {"Sausages", plate}, {"Tray", plate}, {"Suitcase", briefcase}, {"Dollar", money},
+};
+
+Icon icon_for(const Item& item)
+{
+    for (const Icon_match& match : icon_matches)
     {
-        const bool quiet = has("Silenced") || has("SD");
-        if (has("baller"))
-            return quiet ? paired_silenced : paired;
-        return quiet ? pistol_sd : pistol;
+        if (item.name.find(match.part) == std::string::npos)
+            continue;
+        // Restored items keep the template of the one they stand in for.
+        if (match.icon == fiber_wire && game->options.restored_rosary)
+            return rosary;
+        if (match.icon == scalpel && gear_syringe())
+            return syringe;
+        return match.icon;
     }
-    if (has("Gun") || has("Rifle") || has("Shotgun") || has("Smg"))
-        return rifle;
-    return equipment;
+    return package;
 }
 
-void icon(Graphics& g, Icon symbol)
-{
-    SolidBrush ink(Color(255, 249, 250, 251)), cut(Color(255, 34, 37, 42));
-    Pen line(Color(255, 249, 250, 251), 4);
-    Pen fine(Color(255, 34, 37, 42), 3);
-    auto shape = [&](std::initializer_list<Point> points)
-    {
-        g.FillPolygon(&ink, points.begin(), int(points.size()));
-    };
-    if (symbol == binoculars)
-    {
-        g.FillRectangle(&ink, -25, -16, 50, 33);
-        for (int x : {-32, 32})
-        {
-            g.FillRectangle(&ink, x - 13, -40, 26, 9);
-            shape({{x-15,-28},{x+15,-28},{x+24,15},{x+24,27},{x-24,27},{x-24,15}});
-            g.FillRectangle(&ink, x - 24, 30, 48, 8);
-            g.DrawLine(&fine, x - 13, 14, x - 7, -18);
-        }
-        g.FillEllipse(&cut, -6, -6, 12, 12);
-    }
-    else if (symbol == wire)
-    {
-        g.DrawBezier(&line, -47, 0, -65, -58, 64, -58, 47, 0);
-        for (int x : {-46, 46})
-        {
-            g.FillRectangle(&ink, x - 8, -6, 16, 52);
-            for (int y = 4; y <= 36; y += 8)
-                g.DrawLine(&fine, x - 8, y, x + 4, y);
-        }
-    }
-    else if (symbol == bottle)
-    {
-        g.FillRectangle(&ink, -13, -47, 26, 10);
-        shape({{-10,-34},{10,-34},{10,-25},{25,-14},{25,40},{20,45},{-20,45},{-25,40},{-25,-14},{-10,-25}});
-        g.FillRectangle(&cut, -22, -9, 44, 39);
-        g.FillRectangle(&ink, -4, -2, 8, 25);
-        g.FillRectangle(&ink, -13, 7, 26, 7);
-    }
-    else if (symbol == key)
-    {
-        g.RotateTransform(-23);
-        g.DrawEllipse(&line, -65, -14, 29, 29);
-        g.FillRectangle(&ink, -36, -6, 57, 12);
-        g.FillRectangle(&ink, 20, -3, 47, 6);
-        g.FillRectangle(&ink, 60, -12, 8, 12);
-        g.RotateTransform(50);
-        g.FillRectangle(&ink, -35, -7, 55, 14);
-        g.FillRectangle(&ink, 18, -3, 45, 6);
-        g.FillRectangle(&ink, 56, -12, 8, 12);
-    }
-    else if (symbol == blade)
-    {
-        g.RotateTransform(-25);
-        g.FillRectangle(&ink, -77, -8, 54, 16);
-        g.FillRectangle(&ink, -21, -17, 6, 34);
-        shape({{-12,-11},{78,-11},{56,5},{29,12},{-12,12}});
-    }
-    else if (symbol >= pistol && symbol <= paired_silenced)
-    {
-        const bool pair = symbol >= paired, silenced = symbol == pistol_sd || symbol == paired_silenced;
-        if (pair)
-        {
-            g.ScaleTransform(0.76f, 0.76f);
-            g.TranslateTransform(27, -27);
-        }
-        if (silenced)
-            g.TranslateTransform(-25.f, 0.f);
-        for (int i = 0; i <= int(pair); ++i)
-        {
-            shape({{-52,-33},{54,-33},{54,-17},{36,-17},{36,-10},{15,-10},{12,8},{-18,8},{-25,37},{-59,37},{-43,-10},{-56,-14}});
-            g.FillRectangle(&ink, 40, -38, 9, 7);
-            g.FillRectangle(&cut, -14, -10, 24, 14);
-            g.FillRectangle(&ink, -7, -11, 4, 11);
-            g.DrawLine(&fine, -45, -17, 37, -17);
-            for (int x = -44; x < -25; x += 6)
-                g.DrawLine(&fine, x, -21, x + 3, -30);
-            if (silenced)
-            {
-                g.FillRectangle(&ink, 54, -29, 8, 8);
-                g.FillRectangle(&ink, 62, -34, 51, 18);
-            }
-            g.TranslateTransform(-54, 52);
-        }
-    }
-    else if (symbol == rifle)
-    {
-        g.RotateTransform(-18);
-        shape({{-86,-2},{-51,-2},{-37,-12},{42,-12},{42,1},{8,1},{14,26},{-3,26},{-8,2},{-21,2},{-28,24},{-40,24},{-32,2},{-45,3},{-86,21}});
-        g.FillRectangle(&ink, 41, -10, 47, 6);
-        g.FillRectangle(&ink, -15, -19, 8, 9);
-        g.FillRectangle(&ink, -32, -25, 47, 9);
-        g.FillRectangle(&ink, 12, -29, 13, 17);
-    }
-    else
-    {
-        g.DrawRectangle(&line, -21, -32, 42, 30);
-        g.FillRectangle(&ink, -52, -20, 104, 58);
-        g.DrawLine(&fine, -52, 4, 52, 4);
-        for (int x : {-30, 30})
-            g.FillRectangle(&cut, x - 4, -3, 8, 16);
-    }
-}
-
-// Two complete rings, the hub and caption, the silhouettes and the two
-// sizes of the game's character set. Cut sectors out of either ring in
-// the draw. No bitmap work or texture uploads as the selection changes.
-constexpr int atlas_width = 1760, atlas_height = 2088;
+// The icons, two sizes of the game's character set and a white patch for the plain shapes, in the wheel's own units.
+// Everything else is triangles, so selecting and animating needs no bitmap work or texture uploads.
+constexpr int icon_width = 270, icon_height = 135, icon_columns = 8;
+constexpr int atlas_width = 2160, atlas_height = 1432;
 Gpu_texture* atlas = nullptr;
 std::vector<Gpu_vertex> vertices;
 std::vector<uint32_t> indices;
@@ -385,56 +303,40 @@ struct Alphabet
         return PointF(float(cell * (i % columns) + cell / 2), float(top + cell * (i / columns) + cell / 2));
     }
 };
-Alphabet title_font{1296, 68, 25, 43}, caption_font{1908, 36, 48, 21};
+Alphabet title_font{945, 56, 38, 38}, body_font{1281, 32, 67, 20};
 
-PointF symbol_center(int i)
+PointF icon_center(int i)
 {
-    return PointF(520.f + 200 * (i % 6), 944.f + 128 * (i / 6));
+    return PointF(icon_width * (i % icon_columns + 0.5f), icon_height * (i / icon_columns + 0.5f));
 }
 
-void paint(Graphics& g)
+void paint(Graphics& g, Bitmap& icons)
 {
+    g.SetInterpolationMode(InterpolationModeHighQualityBicubic);
+    g.SetPixelOffsetMode(PixelOffsetModeHighQuality);
     g.SetSmoothingMode(SmoothingModeAntiAlias);
-    g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
-    SolidBrush panel(Color(212, 11, 15, 20)), center(Color(235, 10, 13, 18)), scarlet(Color(255, 239, 42, 57));
-    LinearGradientBrush red(Point(0, 0), Point(0, 880), Color(248, 228, 25, 46), Color(250, 153, 5, 22));
-    Pen border(Color(110, 226, 231, 239), 1.5f), rim(Color(255, 245, 246, 248), 5);
-    for (int i = 0; i < 2; ++i)
-    {
-        const int x = 440 + 880 * i, r = i ? 427 : 416;
-        GraphicsPath ring;
-        ring.AddEllipse(x - r, 440 - r, r * 2, r * 2);
-        ring.AddEllipse(x - 210, 230, 420, 420);
-        if (i)
-        {
-            g.FillPath(&red, &ring);
-            g.DrawEllipse(&rim, x - r, 440 - r, r * 2, r * 2);
-        }
-        else
-            g.FillPath(&panel, &ring);
-        g.DrawPath(&border, &ring);
-    }
-    g.DrawLine(&border, 1740, 900, 1740, 1117);
-    g.FillEllipse(&center, 7, 887, 402, 402);
-    g.DrawEllipse(&border, 7, 887, 402, 402);
-    g.FillRectangle(&scarlet, 180, 1042, 56, 5);
-    for (int i = 0; i < icon_count; ++i)
-    {
-        const PointF pos = symbol_center(i);
-        const auto saved = g.Save();
-        g.TranslateTransform(pos.X, pos.Y);
-        icon(g, Icon(i));
-        g.Restore(saved);
-    }
+    g.SetTextRenderingHint(TextRenderingHintAntiAlias);
+    constexpr int rows = (icon_count + icon_columns - 1) / icon_columns;
+    g.DrawImage(&icons, Rect(0, 0, icon_width * icon_columns, icon_height * rows), 0, 0, INT(icons.GetWidth()), INT(icons.GetHeight()), UnitPixel);
+
     SolidBrush white(Color(255, 255, 255, 255));
-    FontFamily face(L"Segoe UI");
+    g.FillRectangle(&white, 0, atlas_height - 20, 20, 20);
     StringFormat format(StringFormat::GenericTypographic());
     format.SetAlignment(StringAlignmentCenter);
     format.SetLineAlignment(StringAlignmentCenter);
     format.SetFormatFlags(format.GetFormatFlags() | StringFormatFlagsMeasureTrailingSpaces);
-    for (Alphabet* alphabet : {&caption_font, &title_font})
+    for (Alphabet* alphabet : {&body_font, &title_font})
     {
-        Font font(&face, float(alphabet->height), FontStyleBold, UnitPixel);
+        // Proton may have none of these, so end with whatever sans serif it offers.
+        std::unique_ptr<FontFamily> face;
+        for (const wchar_t* name : {L"Bahnschrift SemiBold", L"Bahnschrift", L"Segoe UI Semibold", L"Segoe UI"})
+        {
+            face = std::make_unique<FontFamily>(name);
+            if (face->IsAvailable())
+                break;
+        }
+        const FontFamily* family = face->IsAvailable() ? face.get() : FontFamily::GenericSansSerif();
+        Font font(family, float(alphabet->height), FontStyleRegular, UnitPixel);
         for (int i = 32; i < 256; ++i)
         {
             const char byte = char(i);
@@ -446,21 +348,37 @@ void paint(Graphics& g)
             g.DrawString(&ch, 1, &font, alphabet->at(i), &format, &white);
         }
     }
-    Font footer(&face, 24, FontStyleBold, UnitPixel);
-    g.FillRectangle(&center, 707, 1146, 706, 50);
-    g.DrawString(L"SCROLL   Cycle          LMB / ENTER   Equip          ESC   Cancel", -1, &footer, PointF(1060, 1170), &format, &white);
 }
 
-constexpr uint32_t white = 0xfffafafbu, muted = 0xffbbc0c8u;
+constexpr uint32_t white = 0xfffafbfcu, muted = 0xffa3abb5u, idle = 0xffc6ccd4u, ink = 0xff12151au, red = 0xffe5253au, glass_inner = 0xb40c0f14u, glass_outer = 0xd40c0f14u;
 
-void vertex(float x, float y, float u, float v, uint32_t colour = 0xffffffffu)
+// Opacity of the whole wheel, and half a pixel in its units for the soft edges.
+float fade = 1, feather = 0.5f;
+
+uint32_t mix(uint32_t a, uint32_t b, float t)
+{
+    uint32_t result = 0;
+    for (int shift = 0; shift < 32; shift += 8)
+    {
+        const float x = float((a >> shift) & 0xff), y = float((b >> shift) & 0xff);
+        result |= uint32_t(std::lround(x + (y - x) * t)) << shift;
+    }
+    return result;
+}
+
+void vertex(float x, float y, float u, float v, uint32_t colour)
 {
     Gpu_vertex& out = vertices.emplace_back();
     out.position[0] = x;
     out.position[1] = y;
     out.uv[0][0] = u / atlas_width;
     out.uv[0][1] = v / atlas_height;
-    out.diffuse = colour;
+    out.diffuse = (colour & 0xffffff) | uint32_t(std::lround((colour >> 24) * fade)) << 24;
+}
+
+void solid(float x, float y, uint32_t colour)
+{
+    vertex(x, y, 10, atlas_height - 10, colour);
 }
 
 void quad()
@@ -469,7 +387,7 @@ void quad()
     indices.insert(indices.end(), {a, a+1, a+2, a+2, a+1, a+3});
 }
 
-void sprite(float x, float y, PointF pos, float half_w, float half_h, uint32_t colour = 0xffffffffu, float scale = 1)
+void sprite(float x, float y, PointF pos, float half_w, float half_h, uint32_t colour, float scale)
 {
     for (float dy : {-half_h, half_h})
         for (float dx : {-half_w, half_w})
@@ -477,79 +395,184 @@ void sprite(float x, float y, PointF pos, float half_w, float half_h, uint32_t c
     quad();
 }
 
-void text(const std::string& label, float x, float y, const Alphabet& alphabet, float height, float cap, uint32_t colour)
+// Part of a ring, shaded from its inner to its outer edge. The gap at both ends keeps its width towards the centre.
+void band(float angle, float half, float gap, float r0, float r1, uint32_t inner, uint32_t outer)
+{
+    const bool whole = half > turn / 2 - 0.001f;
+    const int steps = std::max(3, int(std::ceil(half / turn * 240)));
+    const uint32_t start = uint32_t(vertices.size()), columns = uint32_t(steps + 3);
+    const float radii[] = {r0 - feather, r0 + feather, r1 - feather, r1 + feather};
+    for (int row = 0; row < 4; ++row)
+    {
+        const float r = std::max(radii[row], 0.01f);
+        const float soft = whole ? 0 : std::min(feather / r, half / 2);
+        const float side = whole ? half : std::max(half - gap / 2 / r, soft);
+        const uint32_t colour = row < 2 ? inner : outer;
+        for (int i = -1; i <= steps + 1; ++i)
+        {
+            const float t = float(std::clamp(i, 0, steps)) / steps;
+            const float a = angle + (side - soft) * (2 * t - 1) + (i < 0 ? -2 * soft : i > steps ? 2 * soft : 0);
+            const bool edge = row == 0 || row == 3 || (!whole && (i < 0 || i > steps));
+            solid(r * std::sin(a), -r * std::cos(a), edge ? colour & 0xffffff : colour);
+        }
+    }
+    for (uint32_t row = 0; row < 3; ++row)
+        for (uint32_t i = 0; i + 1 < columns; ++i)
+        {
+            const uint32_t a = start + row * columns + i, b = a + columns;
+            indices.insert(indices.end(), {a, a + 1, b, b, a + 1, b + 1});
+        }
+}
+
+void disc(float x, float y, float r, uint32_t colour)
+{
+    const size_t start = vertices.size();
+    band(0, turn / 2, 0, -1, r, colour, colour);
+    for (size_t i = start; i < vertices.size(); ++i)
+    {
+        vertices[i].position[0] += x;
+        vertices[i].position[1] += y;
+    }
+}
+
+void rounded(float x, float y, float width, float height, float r, uint32_t colour)
+{
+    const uint32_t start = uint32_t(vertices.size());
+    constexpr int arc = 6, count = 4 * (arc + 1);
+    solid(x, y, colour);
+    for (int i = 0; i < count; ++i)
+    {
+        const int corner = i / (arc + 1);
+        const float a = turn / 4 * (corner + float(i % (arc + 1)) / arc), nx = std::cos(a), ny = std::sin(a);
+        const float cx = x + (corner == 0 || corner == 3 ? 1 : -1) * (width / 2 - r), cy = y + (corner < 2 ? 1 : -1) * (height / 2 - r);
+        solid(cx + nx * (r - feather), cy + ny * (r - feather), colour);
+        solid(cx + nx * (r + feather), cy + ny * (r + feather), colour & 0xffffff);
+        const uint32_t p = start + 1 + 2 * i, q = start + 1 + 2 * ((i + 1) % count);
+        indices.insert(indices.end(), {start, p, q, p, p + 1, q, q, p + 1, q + 1});
+    }
+}
+
+float text_width(const std::string& label, const Alphabet& alphabet, float height, float tracking = 0)
 {
     float width = 0;
     for (unsigned char ch : label)
-        width += alphabet.advance[ch];
-    const float scale = std::min(height / alphabet.height, cap / std::max(1.f, width + alphabet.height / 3.f));
-    x -= width * scale / 2;
+        width += alphabet.advance[ch] * height / alphabet.height + tracking;
+    return width - tracking;
+}
+
+// Centred on x, and made smaller when wider than the cap.
+void text(const std::string& label, float x, float y, const Alphabet& alphabet, float height, float cap, uint32_t colour, float tracking = 0)
+{
+    const float width = text_width(label, alphabet, height, tracking);
+    const float fit = std::min(1.f, cap / std::max(1.f, width)), scale = height / alphabet.height * fit;
+    x -= width * fit / 2;
     const float half = alphabet.cell / 2.f - 1;
     for (unsigned char ch : label)
     {
         const float advance = alphabet.advance[ch] * scale;
         if (ch > 32)
             sprite(x + advance / 2, y, alphabet.at(ch), half, half, colour, scale);
-        x += advance;
+        x += advance + tracking * fit;
     }
 }
 
-void sector(float angle, int n, bool active)
+struct Hint
 {
-    const float half = turn * (0.5f / n - 0.65f / 360);
-    const float u = active ? 1320.f : 440.f;
-    // Twelve degrees per triangle keeps the chord outside the painted rim.
-    const uint32_t start = uint32_t(vertices.size());
-    vertex(0, 0, u, 440);
-    const int steps = (30 + n - 1) / n;
-    for (int i = 0; i <= steps; ++i)
+    const char* key;
+    const char* action;
+};
+
+// Key caps in the style of the action prompts, for whichever device is in use.
+void hints(float y)
+{
+    static constexpr Hint keyboard[] = {{"LMB", "Equip"}, {"SCROLL", "Cycle"}, {"ESC", "Cancel"}};
+    static constexpr Hint controller[] = {{"A", "Equip"}, {"D-PAD", "Cycle"}, {"B", "Cancel"}, {"X", "Drop"}};
+    const std::span<const Hint> list = host_controller_active() ? std::span<const Hint>(controller) : std::span<const Hint>(keyboard);
+    constexpr float cap_text = 15, action_text = 19, cap_height = 27, between = 36, gap = 10;
+    const auto cap_width = [&](const Hint& hint) { return std::max(cap_height, text_width(hint.key, body_font, cap_text, 0.6f) + 18); };
+    float width = -between;
+    for (const Hint& hint : list)
+        width += cap_width(hint) + gap + text_width(hint.action, body_font, action_text) + between;
+    float x = -width / 2;
+    for (const Hint& hint : list)
     {
-        const float a = angle - half + 2 * half * i / steps;
-        const float x = 434 * std::sin(a), y = -434 * std::cos(a);
-        vertex(x, y, u + x, 440 + y);
-        if (i)
-            indices.insert(indices.end(), {start, start + i, start + i + 1});
-    }
-    for (float a : {angle - half, angle + half})
-    {
-        const float x = std::sin(a), y = -std::cos(a);
-        for (float r : {210.f, active ? 427.f : 416.f})
-            for (float d : {-4.f, 4.f})
-                vertex(x * r - y * d, y * r + x * d, 1740 + d, 690 + r);
-        quad();
+        const float cap = cap_width(hint), action = text_width(hint.action, body_font, action_text);
+        rounded(x + cap / 2, y, cap, cap_height, 5, 0xf0f4f5f7u);
+        text(hint.key, x + cap / 2, y, body_font, cap_text, 200, ink, 0.6f);
+        x += cap + gap;
+        text(hint.action, x + action / 2, y, body_font, action_text, 300, white);
+        x += action + between;
     }
 }
 
 void layout(uint32_t width, uint32_t height)
 {
+    const int total = int(wheel.items.size()), page = wheel.current / slots, first = page * slots;
+    const int n = std::min(slots, total - first), chosen = wheel.current - first;
+
+    // Ease towards the selection. A new page starts in place.
+    const auto now = std::chrono::steady_clock::now();
+    const bool fresh = wheel.page != page;
+    const float seconds = wheel.page < 0 ? 0 : std::min(0.1f, std::chrono::duration<float>(now - wheel.drawn).count());
+    const float follow = fresh ? 1 : 1 - std::exp(-seconds * 24), target = turn * chosen / n;
+    wheel.drawn = now;
+    wheel.page = page;
+    wheel.shown = std::min(1.f, wheel.shown + seconds / 0.14f);
+    wheel.angle += std::remainder(target - wheel.angle, turn) * follow;
+    for (int i = 0; i < n; ++i)
+        wheel.lift[i] += ((i == chosen ? 1.f : 0.f) - wheel.lift[i]) * follow;
+    const float eased = 1 - (1 - wheel.shown) * (1 - wheel.shown) * (1 - wheel.shown);
+
+    const float size = std::min(width, height) * 0.94f * (0.95f + 0.05f * eased) / 1000;
     vertices.clear();
     indices.clear();
-    const int total = int(wheel.items.size()), first = wheel.current / slots * slots;
-    const int n = std::min(slots, total - first);
+    fade = eased;
+    feather = 0.6f / size;
+
+    const float half = turn / 2 / n, gap = n > 1 ? 6.f : 0.f;
+    constexpr float inner = 222, outer = 418;
     for (int i = 0; i < n; ++i)
     {
         const float angle = turn * i / n;
-        const bool active = first + i == wheel.current;
-        const Item& item = wheel.items[first + i];
-        const float x = 312 * std::sin(angle), y = -312 * std::cos(angle);
-        sector(angle, n, active);
-        sprite(x, y - 17, symbol_center(symbol_for(item)), 98, 62);
-        text(item.label, x, y + 53, caption_font, 21, n > 6 ? 160.f : 186.f, active ? white : muted);
+        band(angle, half, gap, inner, outer, glass_inner, glass_outer);
+        band(angle, half, gap, outer - 1.6f, outer, 0x38ffffffu, 0x38ffffffu);
     }
-    sprite(0, 0, PointF(208, 1088), 205, 205);
+    band(wheel.angle, half, gap, inner, outer + 5, 0x10e5253au, 0x9ce5253au);
+    band(wheel.angle, half, gap, outer + 5, outer + 11, red, red);
+    for (int i = 0; i < n; ++i)
+    {
+        const float angle = turn * i / n, lift = wheel.lift[i], r = 320 + 4 * lift;
+        sprite(r * std::sin(angle), -r * std::cos(angle), icon_center(icon_for(wheel.items[first + i])), icon_width / 2.f, icon_height / 2.f,
+               mix(idle, white, lift), 0.64f + 0.06f * lift);
+    }
+
     const Item& current = wheel.items[wheel.current];
-    text(current.weapon ? "W E A P O N" : "E Q U I P M E N T", 0, -74, caption_font, 21, 290, muted);
-    text(current.label, 0, 0, title_font, 43, 365, white);
-    text(std::to_string(wheel.current + 1) + "   /   " + std::to_string(total), 0, 76, caption_font, 25, 210, muted);
-    sprite(0, 468, PointF(1060, 1170), 357, 30);
-    const float size = std::round(std::min(width, height) * 0.94f);
-    const float x = std::round((width - size) / 2) - 0.5f;
-    const float y = std::round((height - size) / 2) - 0.5f;
+    constexpr float hub = 208;
+    disc(0, 0, hub, 0xd80a0d11u);
+    band(0, turn / 2, 0, hub - 1.4f, hub, 0x30ffffffu, 0x30ffffffu);
+    band(wheel.angle, 0.13f, 0, hub - 3.5f, hub + 0.5f, red, red);
+    text(current.weapon ? "WEAPON" : "EQUIPMENT", 0, -122, body_font, 17, 260, muted, 4);
+    sprite(0, -34, icon_center(icon_for(current)), icon_width / 2.f, icon_height / 2.f, white, 1);
+    text(current.label, 0, 72, title_font, 38, 340, white, 0.8f);
+    text(std::to_string(wheel.current + 1) + " / " + std::to_string(total), 0, 114, body_font, 18, 200, muted, 1);
+    const int pages = (total + slots - 1) / slots;
+    for (int i = 0; pages > 1 && i < pages; ++i)
+        disc((i - (pages - 1) / 2.f) * 17, 146, i == page ? 4.2f : 3.2f, i == page ? red : 0x70ffffffu);
+    hints(474);
+
+    const float x = width / 2.f - 0.5f, y = height / 2.f - 0.5f - 0.03f * 1000 * size;
     for (auto& v : vertices)
     {
-        v.position[0] = x + (500 + v.position[0]) * size / 1000;
-        v.position[1] = y + (470 + v.position[1]) * size / 1000;
+        v.position[0] = x + v.position[0] * size;
+        v.position[1] = y + v.position[1] * size;
     }
+
+    // Darken the scene, drawn before everything else.
+    const uint32_t shade = uint32_t(vertices.size());
+    for (float v : {-0.5f, height - 0.5f})
+        for (float u : {-0.5f, width - 0.5f})
+            solid(u, v, 0x6605070au);
+    indices.insert(indices.begin(), {shade, shade + 1, shade + 2, shade + 2, shade + 1, shade + 3});
 }
 }
 
@@ -557,19 +580,36 @@ void wheel_prepare(int width, int height)
 {
     if (atlas || !hud_graphics())
         return;
-    const float scale = std::clamp(std::min(width, height) * 0.00094f, 0.768f, 1.44f);
-    const int w = int(std::ceil(atlas_width * scale)), h = int(std::ceil(atlas_height * scale));
-    std::vector<uint8_t> bytes(w * h * 4);
+    const HRSRC resource = FindResourceW(nullptr, L"WHEEL_ICONS", MAKEINTRESOURCEW(10));
+    const HGLOBAL data = resource ? LoadResource(nullptr, resource) : nullptr;
+    SDL_Surface* decoded = data ? SDL_LoadPNG_IO(SDL_IOFromConstMem(LockResource(data), SizeofResource(nullptr, resource)), true) : nullptr;
+    SDL_Surface* picture = decoded ? SDL_ConvertSurface(decoded, SDL_PIXELFORMAT_ARGB8888) : nullptr;
+    SDL_DestroySurface(decoded);
+    if (!picture)
+        fatal("Cannot decode the equipment wheel's icons: %s", SDL_GetError());
+
+    // The hub draws icons at full size, the ring at about half, so keep a second level for the ring.
+    const float scale = std::clamp(std::min(width, height) * 0.00094f, 0.72f, 2.04f);
+    const int w = int(std::ceil(atlas_width * scale / 2)) * 2, h = int(std::ceil(atlas_height * scale / 2)) * 2;
+    atlas = gpu_texture_create(Gpu_format::bgra8, w, h, 2, false);
     {
-        Bitmap bitmap(w, h, w * 4, PixelFormat32bppARGB, bytes.data());
-        Graphics g(&bitmap);
-        g.ScaleTransform(float(w) / atlas_width, float(h) / atlas_height);
-        paint(g);
+        Bitmap icons(picture->w, picture->h, picture->pitch, PixelFormat32bppARGB, static_cast<BYTE*>(picture->pixels));
+        for (int level = 0; level < 2; ++level)
+        {
+            const int level_w = w >> level, level_h = h >> level;
+            std::vector<uint8_t> bytes(size_t(level_w) * level_h * 4);
+            {
+                Bitmap bitmap(level_w, level_h, level_w * 4, PixelFormat32bppARGB, bytes.data());
+                Graphics g(&bitmap);
+                g.ScaleTransform(float(level_w) / atlas_width, float(level_h) / atlas_height);
+                paint(g, icons);
+            }
+            gpu_texture_upload(atlas, level, level_w, level_h, std::move(bytes));
+        }
     }
-    atlas = gpu_texture_create(Gpu_format::bgra8, w, h, 1, false);
-    gpu_texture_upload(atlas, 0, w, h, std::move(bytes));
-    vertices.reserve(1024);
-    indices.reserve(1536);
+    SDL_DestroySurface(picture);
+    vertices.reserve(6144);
+    indices.reserve(24576);
 }
 
 void wheel_present(Gpu_texture* target, uint32_t width, uint32_t height)
@@ -582,14 +622,6 @@ void wheel_present(Gpu_texture* target, uint32_t width, uint32_t height)
     wheel.updated = false;
     if (!wheel_open() || !width || !height || !atlas)
         return;
-    static uint32_t last_w = 0, last_h = 0;
-    if (wheel.drawn != wheel.current || last_w != width || last_h != height)
-    {
-        layout(width, height);
-        wheel.drawn = wheel.current;
-        last_w = width;
-        last_h = height;
-    }
+    layout(width, height);
     hud_batch(target, width, height, atlas, vertices, indices);
 }
-

@@ -16,6 +16,9 @@
 MENU_LOGO RCDATA "menu/logo.png"
 MENU_PORTRAIT RCDATA "menu/portrait.png"
 
+// Equipment wheel, drawn by tools/wheel_icons.py.
+WHEEL_ICONS RCDATA "wheel_icons.png"
+
 // Side panels only. The original 4:3 centre comes from the player's scene.
 C0_1_LOADPICTURE RCDATA "widescreen/c0-1.png"
 C1_1_LOADPICTURE RCDATA "widescreen/c1-1.png"
