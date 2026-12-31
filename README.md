@@ -20,7 +20,7 @@ Most of these are options in the launcher, so you can mix the original game with
 - **Modern animations.** 47 plants his feet on slopes and carries bodies on his shoulder.
 - **Remastered assets.** Optional packs replace weapons, scenery and textures.
 - **Restored content.** The full confession, 47’s opening monologue, Diana’s training tips, the rosary and the poison syringe.
-- **Uncensored.** The three Gurdwara missions as they were before version 1.02 edited them.
+- **Uncensored.** The three Gurdwara missions as they were before version 1.02 edited them. The executable carries the files those missions need.
 - **Bug fixes and cheats.** Realistic bullet speed, less knockback, free flight, silent footsteps, unlimited ammunition and more.
 - **Faster loading.** Textures load in parallel, and models and lighting prepare while you are in the main menu.
 - **Launcher with updates.** Every setting in one window, with checked updates from GitHub and crash reports you choose to share.
