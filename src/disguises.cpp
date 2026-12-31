@@ -11,9 +11,33 @@ uint32_t soldier_suit = 0, soldier_body = 0;
 PageFunction script_page;
 PageFunction sight_page, hearing_page, fuzzy_page;
 constexpr uint32_t hitman_vtable = 0x656b08;
+bool snow_mission = false;
+
+// The scripts of Hidden Valley and At the Gates multiply how brightly guards
+// see 47 by up to 25 and let some see 100 m. Every other mission keeps the
+// multiplier at 1. ZLIST_CheckVisible holds 200 observers of 0x1b0 bytes at
+// +0x6be: reference, range in cm, cosine of the half angle, multiplier.
+void fair_night_vision(Cpu& c, uint32_t list)
+{
+    constexpr float longest_range = 5000;
+    for (uint32_t i = 0; i < 200; ++i)
+    {
+        const uint32_t observer = list + 0x6be + i * 0x1b0;
+        if (!c.rd32(observer))
+            continue;
+        if (c.rdf32(observer + 4) > longest_range)
+            c.wrf32(observer + 4, longest_range);
+        if (c.rdf32(observer + 0xc) > 1)
+            c.wrf32(observer + 0xc, 1);
+    }
+}
 
 uint32_t sight(Cpu& c, uint32_t pc)
 {
+    // Entry of CheckVisible_UpdatePairs. Checking on each update also covers
+    // values set later by a script or restored by a save.
+    if (pc == 0x48d2c0 && snow_mission && game->options.fair_night_vision)
+        fair_night_vision(c, c.r[1]);
     // CheckVisible_UpdatePairs has just resolved this target. Use its
     // "hidden" path for 47 alone, including the ObjectNotVisible edge.
     // The shipped Invisible flag at 0x6aa05c would hide every target.
@@ -162,6 +186,7 @@ void disguises_scene(const std::string& archive)
     if (archive.ends_with("__main.zip"))
     {
         kirov = archive.ends_with("c2-2__main.zip");
+        snow_mission = archive.ends_with("c3-2a__main.zip") || archive.ends_with("c3-2b__main.zip");
         soldier_suit = soldier_body = 0;
     }
 }

@@ -84,6 +84,7 @@ struct Options
     Ini_entries game_entries; // the options the game itself reads, from hitman2.ini
     bool mute = false;
     bool restrained_guard_response = true;
+    bool fair_night_vision = true;
 };
 
 // One original module (hitman2.exe or a DLL) translated into this executable.
