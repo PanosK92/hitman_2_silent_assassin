@@ -10,6 +10,7 @@ struct Shadow_tile
     float2 at;
     float2 slope;
     float depth, range;
+    float near; // blockers closer than this are the surface itself
 };
 
 // Fixed disk in shadow space. Moving the camera does not rotate the kernel.
@@ -25,7 +26,7 @@ float blocker_distance(Texture2D<float> map, Shadow_tile tile, int2 p)
     p = clamp(p, 0, tile.side - 1);
     float stored = map.Load(int3(tile.origin + p, 0));
     // Compare against the receiver's plane at each tap, not its centre depth.
-    return (tile.depth - stored) * tile.range + dot(tile.slope, p - tile.at);
+    return (tile.depth - stored) * tile.range + dot(tile.slope, p - tile.at) - tile.near;
 }
 
 float covered(float gap, bool local)
@@ -70,9 +71,10 @@ float penumbra(Texture2D<float> map, Shadow_tile tile, float texel, bool local)
     return lerp(core, filtered / 16, smoothstep(0.5, 1.5, radius));
 }
 
-float shadow_in(Texture2D<float> map, float4x4 into, int cascade, float texel, float3 position, float3 normal, bool local, out float edge)
+float shadow_in(Texture2D<float> map, float4x4 into, int cascade, float texel, float3 position, float3 normal, float near, bool local, out float edge)
 {
     Shadow_tile tile;
+    tile.near = near;
     tile.side = local ? shadow_size / 2 : shadow_size;
     tile.origin = local ? int2(shadow_size * shadow_cascades + (cascade % 2) * tile.side, (cascade / 2) * tile.side)
                         : int2(cascade * shadow_size, 0);
@@ -107,21 +109,24 @@ float shadow_visibility(float direct, float local)
 float shadow_of(Texture2D<float> map, float4x4 maps[shadow_cascades], float4 light, float4 texels, float3 position, float3 normal, float grazing = 0.4, bool local = false)
 {
     float facing = dot(normal, -light.xyz);
-    if (light.w == 0 || facing <= 0)
+    if (light.w == 0 || (local && facing <= 0))
         return 1;
+    // A surface that turns away from the sun meets its own shadow at grazing angles. Let it pass what is as near as its own
+    // body, but never a roof: that fade would draw a line of sunlight around everyone indoors.
+    const float sure = smoothstep(0, grazing, facing), near = local ? 0 : 40 * (1 - sure);
     for (int cascade = 0; cascade < shadow_cascades; ++cascade)
     {
         float edge, next_edge;
-        float lit = shadow_in(map, maps[cascade], cascade, texels[cascade], position, normal, local, edge);
+        float lit = shadow_in(map, maps[cascade], cascade, texels[cascade], position, normal, near, local, edge);
         if (edge >= 0.99)
             continue;
         if (edge > 0.85 && cascade + 1 < shadow_cascades)
         {
-            float next = shadow_in(map, maps[cascade + 1], cascade + 1, texels[cascade + 1], position, normal, local, next_edge);
+            float next = shadow_in(map, maps[cascade + 1], cascade + 1, texels[cascade + 1], position, normal, near, local, next_edge);
             if (next_edge < 0.99)
                 lit = lerp(lit, next, smoothstep(0.85, 0.98, edge));
         }
-        return lerp(1, lit, smoothstep(0, grazing, facing));
+        return local ? lerp(1, lit, sure) : lit;
     }
     return 1;
 }

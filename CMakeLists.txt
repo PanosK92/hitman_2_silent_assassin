@@ -101,7 +101,7 @@ add_executable(hitman_2_silent_assassin
     src/cheats.cpp src/finish.cpp
     src/wheel.cpp src/wheel_clock.cpp
     src/gauntlet.cpp src/impacts.cpp src/injury.cpp src/bullets.cpp src/gear.cpp src/disguises.cpp src/carry.cpp src/sling.cpp src/animations.cpp src/focus.cpp src/training.cpp src/models.cpp src/render_lighting.cpp
-    src/main.cpp src/fonts.cpp src/launcher.cpp src/settings.cpp src/game.cpp src/threads.cpp src/seh.cpp src/files.cpp src/uncensored.cpp src/confession.cpp src/kernel32.cpp src/user32.cpp src/dinput.cpp src/dsound.cpp src/reverb.cpp src/menu.cpp src/camera.cpp src/navigation.cpp src/textures.cpp src/d3d8.cpp src/gpu.cpp src/terrain.cpp src/frame_stats.cpp src/host.cpp
+    src/main.cpp src/fonts.cpp src/launcher.cpp src/settings.cpp src/game.cpp src/threads.cpp src/seh.cpp src/files.cpp src/uncensored.cpp src/confession.cpp src/kernel32.cpp src/user32.cpp src/dinput.cpp src/dsound.cpp src/reverb.cpp src/menu.cpp src/camera.cpp src/occluders.cpp src/navigation.cpp src/textures.cpp src/d3d8.cpp src/gpu.cpp src/terrain.cpp src/frame_stats.cpp src/host.cpp
     "${X86_DIR}/cpu.cpp" "${X86_DIR}/win32/memory.cpp" "${X86_DIR}/win32/imports.cpp" resources/app.rc)
 include(tools/upscaling.cmake)
 include(tools/standalone.cmake)

@@ -1,6 +1,7 @@
 #include "game.h"
 #include "impacts.h"
 #include "gpu.h"
+#include "occluders.h"
 #include "models.h"
 #include "gear.h"
 #include "cheats.h"
@@ -1982,6 +1983,11 @@ uint32_t draw_indexed(Cpu& c, uint32_t primitive, uint32_t first, uint32_t verte
     };
     auto draw = prepare_draw(c, fvf, primitive);
     const uint32_t start = vertices + first * stride;
+    if (fvf == 0x152 && stride == 36)
+    {
+        draw.source_vertices = vertex_count;
+        std::memcpy(draw.source_first, c.host(start), sizeof(draw.source_first));
+    }
     // RenderD3D.dll's billboard draw at 0x10009fbe always writes the
     // normal (0,0,1). Keep the exact packed data after reading the first
     // vertex for routing. All other geometry follows normal conversion.
@@ -2048,7 +2054,7 @@ uint32_t draw_indexed(Cpu& c, uint32_t primitive, uint32_t first, uint32_t verte
             list_indices(primitive, count, geometry.indices, corner);
         read_vertices(c, fvf, start, stride, geometry.vertices);
     }
-    if (animations_collecting() && !gpu_recording_casters() && c.rd32(c.r[4]) == 0x1000907d && primitive == 5 && fvf == 0x152 &&
+    if (animations_collecting() && c.rd32(c.r[4]) == 0x1000907d && primitive == 5 && fvf == 0x152 &&
         stride == 36 && draw.pipeline.depth_write && draw.pipeline.depth_test && !draw.pipeline.blend && !impacts_section(start))
         animations_surface(geometry, cached, draw.vertex.world_view);
     if (original && game->options.weapon_sling && !draw.pipeline.blend && draw.textures[0])
@@ -2312,6 +2318,7 @@ void d3d8_enter_scene(Cpu& c, const std::string& file)
     }
     animations_reset();
     gpu_reset_strips();
+    occluders_reset();
     if (name != level)
         gpu_enter_level(name.c_str());
     level = name;

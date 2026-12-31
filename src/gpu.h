@@ -125,6 +125,8 @@ struct Gpu_draw
     Gpu_sampler_state samplers[4];
     float viewport[6] = {}; // x, y, width, height, minimum and maximum depth
     uint32_t stencil_reference = 0;
+    uint32_t source_vertices = 0; // of the game's own mesh, whatever is drawn in its place
+    float source_first[3] = {};
     Gpu_vertex_uniforms vertex;
     Gpu_fragment_uniforms fragment;
 };
@@ -146,11 +148,6 @@ void gpu_enter_level(const char* scene);
 void gpu_inventory_menu();
 // The way the light of the real-time shadows travels in the world; false without them.
 bool gpu_shadow_light(float* direction);
-// Between these, what the engine draws into the picture is only recorded for the shadow maps. Call them around one view with
-// the camera of the picture that follows.
-void gpu_begin_casters();
-void gpu_end_casters();
-bool gpu_recording_casters();
 Gpu_texture* gpu_texture_create(Gpu_format format, uint32_t width, uint32_t height, uint32_t levels, bool target);
 // The picture the game draws. With HDR on, its world is drawn into a floating point scene without a limit at white, which is tone mapped
 // into the picture when the interface starts.
@@ -186,6 +183,15 @@ struct Gpu_mesh
 Gpu_mesh_buffers* gpu_load_meshes(std::span<Gpu_mesh*> meshes);
 void gpu_release_meshes(Gpu_mesh_buffers* buffers);
 void gpu_draw(const Gpu_draw& draw, const Gpu_mesh& mesh);
+// A part of the level's geometry, in the world's space. The parts of one object follow each other.
+struct Gpu_occluder
+{
+    const Gpu_mesh* mesh; // null if it lets light through
+    float world[4][3];    // rotation, then position
+    uint32_t object, vertices;
+    float first[3]; // its first vertex, which tells the game's draws of it
+};
+void gpu_set_occluders(std::span<const Gpu_occluder> level);
 // Fill one draw directly in this frame's buffers. Submit it before any other GPU operation.
 struct Gpu_geometry
 {

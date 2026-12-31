@@ -318,20 +318,15 @@ struct Caster
     float cut;
 };
 std::vector<Caster> casters;
-// What the engine submits for the light alone: see gpu_begin_casters. Kept apart from the commands, as none of it is drawn.
+// The level's solid geometry (see occluders.h), and what of it the picture leaves out: rooms behind portals the camera cannot
+// see through still keep the sun and the sky out of those it can.
+std::vector<Gpu_occluder> level_geometry;
 struct Hidden_caster
 {
-    const Gpu_mesh_buffers* buffers;
-    uint32_t first_vertex, first_index, index_count, next;
-    bool bounded, compact;
-    float view[16], low[3], high[3], first[3];
-    Gpu_texture* texture; // of a cutout, or null
-    Gpu_sampler_state sampler;
-    float cut;
+    const Gpu_mesh* mesh;
+    float view[16];
 };
 std::vector<Hidden_caster> hidden_casters;
-Camera_view hidden_view;
-bool recording_casters = false;
 std::vector<Command> held; // in the order the game drew them, over the surfaces of held_over
 Deferred* held_over = nullptr;
 Gpu_texture* held_target = nullptr;
@@ -1464,61 +1459,125 @@ void prepare_shadows()
     }
 }
 
-// The same place in the frame's or the shared buffers under the same transform is the same draw.
-uint64_t caster_key(const Gpu_mesh_buffers* buffers, uint32_t first_vertex, const float* first)
+uint32_t source_bucket(uint32_t vertices, const float* first)
 {
-    uint64_t key = first_vertex;
-    if (!buffers)
-        std::memcpy(&key, first, sizeof(key));
-    return (key ^ reinterpret_cast<uintptr_t>(buffers)) * 0x9e3779b97f4a7c15ull >> 52;
+    uint32_t bits[3];
+    std::memcpy(bits, first, sizeof(bits));
+    return (((bits[0] * 31 + bits[1]) * 31 + bits[2]) * 31 + vertices) * 2654435761u >> 20;
 }
 
-// Adds what the engine submitted for the light and the picture does not hold. What the picture holds casts from there, with
-// its generated surface.
-void add_hidden_casters(const Deferred& deferred)
+// Finds the objects of the level that the picture does not hold. An object that it holds is drawn whole, and casts from there
+// with its generated or replaced surface.
+void find_hidden_casters(const Deferred& deferred)
 {
-    if (hidden_casters.empty() || !deferred.camera.known || std::memcmp(&hidden_view.position, &deferred.camera.position, sizeof(hidden_view.position)) ||
-        std::memcmp(&hidden_view.axes, &deferred.camera.axes, sizeof(hidden_view.axes)))
+    hidden_casters.clear();
+    if (level_geometry.empty() || !deferred.camera.known || (!deferred.shadow.light[3] && !deferred.aether))
         return;
     static std::array<uint32_t, 4096> buckets;
+    static std::vector<std::pair<uint32_t, uint32_t>> chain; // command, next
     buckets.fill(0);
-    for (uint32_t i = 0; i < hidden_casters.size(); ++i)
+    chain.clear();
+    for (uint32_t i = 0; i < commands.size(); ++i)
     {
-        Hidden_caster& caster = hidden_casters[i];
-        uint32_t& bucket = buckets[caster_key(caster.buffers, caster.first_vertex, caster.first)];
-        caster.next = bucket;
-        bucket = i + 1;
-    }
-    for (const Command& command : commands)
-    {
-        if (command.clear || command.light || command.resolve || !command.index_count || command.draw.pipeline.billboard)
+        const Gpu_draw& draw = commands[i].draw;
+        if (commands[i].clear || commands[i].light || commands[i].resolve || !draw.source_vertices)
             continue;
-        const Gpu_mesh_buffers* buffers = command.mesh ? command.mesh->buffers : command.cached ? &strips.buffers : nullptr;
-        const float* first = buffers ? nullptr : frame_vertices[command.first_vertex].position;
-        for (uint32_t at = buckets[caster_key(buffers, command.first_vertex, first)]; at; at = hidden_casters[at - 1].next)
+        uint32_t& bucket = buckets[source_bucket(draw.source_vertices, draw.source_first)];
+        chain.push_back({i, bucket});
+        bucket = (uint32_t)chain.size();
+    }
+    const Camera_view& camera = deferred.camera;
+    for (size_t first = 0, last; first < level_geometry.size(); first = last)
+    {
+        const Gpu_occluder& object = level_geometry[first];
+        float view[16] = {};
+        for (int row = 0; row < 4; ++row)
         {
-            Hidden_caster& caster = hidden_casters[at - 1];
-            if (caster.buffers == buffers && (buffers ? caster.first_vertex == command.first_vertex : !std::memcmp(caster.first, first, sizeof(caster.first))) &&
-                (command.generated || caster.index_count == command.index_count) && !std::memcmp(caster.view, command.draw.vertex.world_view, sizeof(caster.view)))
-                caster.index_count = 0;
+            for (int axis = 0; axis < 3; ++axis)
+            {
+                for (int k = 0; k < 3; ++k)
+                    view[row * 4 + axis] += (object.world[row][k] - (row == 3 ? camera.position[k] : 0)) * camera.axes[axis][k];
+            }
+        }
+        view[15] = 1;
+        bool drawn = false;
+        for (last = first; last < level_geometry.size() && level_geometry[last].object == object.object; ++last)
+        {
+            const Gpu_occluder& part = level_geometry[last];
+            for (uint32_t at = drawn ? 0 : buckets[source_bucket(part.vertices, part.first)]; at && !drawn; at = chain[at - 1].second)
+            {
+                const Gpu_draw& draw = commands[chain[at - 1].first].draw;
+                if (draw.source_vertices != part.vertices || std::memcmp(draw.source_first, part.first, sizeof(part.first)))
+                    continue;
+                drawn = true;
+                for (int i = 0; i < 16; ++i)
+                    drawn = drawn && std::abs(draw.vertex.world_view[i] - view[i]) < (i < 12 ? 0.002f : 0.5f);
+            }
+        }
+        for (size_t i = first; i < last && !drawn; ++i)
+        {
+            if (!level_geometry[i].mesh || !level_geometry[i].mesh->buffers)
+                continue;
+            hidden_casters.push_back({level_geometry[i].mesh});
+            std::copy_n(view, 16, hidden_casters.back().view);
         }
     }
-    for (const Hidden_caster& caster : hidden_casters)
+}
+
+void add_hidden_casters(const Deferred& deferred)
+{
+    for (const Hidden_caster& hidden : hidden_casters)
     {
-        if (!caster.index_count)
-            continue;
+        const Gpu_mesh& mesh = *hidden.mesh;
         uint32_t tiles = 0;
         for (uint32_t map = 0; map < shadow_cascades; ++map)
-            if (!caster.bounded || !outside_shadow_tile(caster.view, caster.low, caster.high, deferred.shadow.maps[map]))
+            if (!outside_shadow_tile(hidden.view, mesh.low, mesh.high, deferred.shadow.maps[map]))
                 tiles |= 1u << map;
         if (!tiles)
             continue;
-        if (caster.compact)
+        float diagonal = 0;
+        for (int i = 0; i < 3; ++i)
+        {
+            const float length = mesh.high[i] - mesh.low[i];
+            diagonal += (hidden.view[4 * i] * hidden.view[4 * i] + hidden.view[4 * i + 1] * hidden.view[4 * i + 1] + hidden.view[4 * i + 2] * hidden.view[4 * i + 2]) * length * length;
+        }
+        if (diagonal < 650 * 650)
             tiles |= tiles << shadow_cascades;
-        Caster& added = casters.emplace_back();
-        added = {caster.buffers, caster.view, caster.first_vertex, caster.first_index, caster.index_count, tiles, {}, caster.cut};
-        if (caster.texture)
-            added.source = {caster.texture->handle, sampler_of(caster.sampler)};
+        casters.push_back({mesh.buffers, hidden.view, mesh.first_vertex, mesh.first_index, (uint32_t)mesh.indices.size(), tiles, {}, 0});
+    }
+}
+
+// Aether's rays meet them too: a roof keeps the sky out, whether the camera sees it or not.
+void trace_hidden_casters(const Deferred& deferred)
+{
+    if (!deferred.aether || hidden_casters.empty())
+        return;
+    if (tracing.valid())
+        finish_triangles();
+    constexpr float reach = 6000;
+    for (const Hidden_caster& hidden : hidden_casters)
+    {
+        const Gpu_mesh& mesh = *hidden.mesh;
+        float distance = 0, radius = 0;
+        for (int axis = 0; axis < 3; ++axis)
+        {
+            float centre = hidden.view[12 + axis];
+            for (int k = 0; k < 3; ++k)
+                centre += hidden.view[k * 4 + axis] * (mesh.low[k] + mesh.high[k]) * 0.5f;
+            distance += centre * centre;
+            radius += (mesh.high[axis] - mesh.low[axis]) * (mesh.high[axis] - mesh.low[axis]) * 0.25f;
+        }
+        if (std::sqrt(distance) - std::sqrt(radius) > reach)
+            continue;
+        Trace_draw& trace = trace_draws.emplace_back();
+        trace = {};
+        trace.scene = deferred.aether.get();
+        trace.mesh = &mesh;
+        std::copy_n(hidden.view, 16, trace.view);
+        trace.colour = 0xff888888;
+        trace.properties = 204;
+        trace.indices = (uint32_t)mesh.indices.size();
+        trace.vertices = (uint32_t)mesh.positions.size();
     }
 }
 
@@ -1597,10 +1656,7 @@ void run_shadows(SDL_GPUCommandBuffer*& buffer, const Deferred& deferred)
             caster.cut = std::max(draw.fragment.test[1], leaves ? 128u : 1u) / 255.0f;
         }
     }
-    const size_t seen = casters.size();
     add_hidden_casters(deferred);
-    if (SDL_getenv("HM2_CASTERS"))
-        log_line("Casters: %zu in the picture, %zu submitted for the light, %zu of them added", seen, hidden_casters.size(), casters.size() - seen);
     for (uint32_t tile = 0; tile < shadow_cascades * 2; ++tile)
     {
         const bool local = tile >= shadow_cascades;
@@ -1762,7 +1818,7 @@ void run_light(SDL_GPUCommandBuffer*& buffer, Deferred& deferred, const Gpu_text
     const bool indirect = deferred.aether && deferred.aether->render(buffer, deferred.geometry[deferred.current]->handle,
         deferred.geometry[deferred.current ^ 1]->handle, deferred.albedo->handle, deferred.light->handle,
         deferred.motion ? deferred.motion->handle : nullptr, deferred.indirect->handle, deferred.projection,
-        deferred.camera, active_light().direction, SDL_getenv("HM2_NO_SUN") ? 0.0f : active_light().strength, SDL_getenv("HM2_NO_SKY") ? 0.0f : active_light().around, deferred.history_generation);
+        deferred.camera, active_light().direction, active_light().strength, active_light().around, deferred.history_generation);
     const bool contact = shadowed && deferred.screen_shadow && run_screen_shadows(buffer, deferred);
     const bool volume = shadowed && deferred.scattering && chosen_view() == 0;
     const float* p = deferred.projection;
@@ -2231,6 +2287,8 @@ void shadow_over(Gpu_draw& draw, const Deferred& deferred)
 // Records the lighting of the solid world drawn so far, then what was held back.
 void light_surfaces(Deferred& deferred, Gpu_texture* target)
 {
+    find_hidden_casters(deferred);
+    trace_hidden_casters(deferred);
     // Opaque input is complete. Start building the ray scene while the
     // camera, cascades and remaining overlays are still being prepared.
     start_triangles();
@@ -2340,10 +2398,10 @@ int surface_index(const Gpu_draw& draw, Surface_kind kind, std::vector<Gpu_surfa
     if (kind == surface_lit)
     {
         surface.use[0] = 1;
-        surface.lighting = draw.vertex.lighting;/*AB*/ if (SDL_getenv("HM2_AB") && (pictures_shown / 8 & 1)) surface.lighting.use[1] = 0;
+        surface.lighting = draw.vertex.lighting;
     }
     else if (draw.vertex.lighting.use[0] && game->options.aether_gi)
-        surface.lighting = draw.vertex.lighting;/*AB*/ if (SDL_getenv("HM2_AB") && (pictures_shown / 8 & 1)) surface.lighting.use[1] = 0; // its lamps, apart from the fill that Aether replaces
+        surface.lighting = draw.vertex.lighting; // its lamps, apart from the fill that Aether replaces
     surface.use[1] = physical(draw, kind) ? 1 : 0;
     surface.use[2] = draw.vertex.lighting.use[0];
     surface.use[3] = kind == surface_grass ? 1 : kind == surface_finished ? 2 :
@@ -2430,7 +2488,7 @@ void route_surface(Command& command, Deferred& deferred, Gpu_texture* target, co
     if (draw.fragment.scene[1] && draw.textures[0]->properties)
         draw.fragment.scene[1] |= 4;
     draw.fragment.scene[1] |= decals;
-    if (solid && draw.vertex.lighting.use[0] && !(SDL_getenv("HM2_AB") && (pictures_shown / 8 & 1))) /*AB*/
+    if (solid && draw.vertex.lighting.use[0])
         draw.fragment.scene[1] |= 65536;
     draw.fragment.scene[2] = kind;
     draw.fragment.scene[3] = (uint32_t)index;
@@ -2580,11 +2638,6 @@ void finish_batch()
                 texture->pending = false;
         }
     }
-    for (const Hidden_caster& caster : hidden_casters)
-        if (caster.texture)
-            caster.texture->pending = false;
-    // A texture lock can flush between the engine's walk for the light and the picture. Only the shared buffers outlive that.
-    std::erase_if(hidden_casters, [](const Hidden_caster& caster) { return !caster.buffers || caster.texture; });
     commands.clear();
     frame_uploads.items.clear();
     frame_uploads.bytes = 0;
@@ -3308,7 +3361,6 @@ void prepare_geometry(bool snow)
         strips.prepare();
     prepare(commands, 2048);
     prepare(casters, 2048);
-    prepare(hidden_casters, 2048);
     prepare(held, snow ? 1024 : 256);
     if (snow && particle_shader)
         particle_runs.reserve(1024);
@@ -3963,43 +4015,6 @@ void bound_caster(Command& command, std::span<const Gpu_vertex> vertices)
     command.compact = diagonal < 650 * 650;
 }
 
-// Records a draw of the engine's walk for the light. Returns false if the draw cannot cast.
-bool record_caster(const Gpu_draw& draw, std::span<const Gpu_vertex> vertices, uint32_t first_vertex, uint32_t first_index, uint32_t index_count, const Gpu_mesh* mesh, bool cached)
-{
-    const Gpu_pipeline_state& state = draw.pipeline;
-    const float* projection = draw.vertex.projection;
-    const bool in_world = draw.depth && state.depth_test && state.depth_write && state.topology == 4 && state.colour_write == 0xf && !draw.vertex.mode[0] &&
-                          projection[11] == 1 && projection[15] == 0 && draw.fragment.fog[3] != 4;
-    const bool leaves = state.blend && state.source == 5 && state.destination == 6 && !draw.grass;
-    if (!in_world || (state.blend && !leaves))
-        return false;
-    Hidden_caster& caster = hidden_casters.emplace_back();
-    caster = {};
-    caster.buffers = mesh ? mesh->buffers : cached ? &strips.buffers : nullptr;
-    caster.first_vertex = first_vertex;
-    caster.first_index = first_index;
-    caster.index_count = index_count;
-    std::copy_n(draw.vertex.world_view, 16, caster.view);
-    std::copy_n(vertices.front().position, 3, caster.first);
-    mesh_bounds(vertices, mesh, cached ? &strips.slots[strips.slot[first_vertex]] : nullptr, caster.low, caster.high);
-    caster.bounded = !caster.view[3] && !caster.view[7] && !caster.view[11] && caster.view[15] == 1;
-    float diagonal = 0;
-    for (int i = 0; i < 3; ++i)
-    {
-        const float length = caster.high[i] - caster.low[i];
-        diagonal += dot3(caster.view + 4 * i, caster.view + 4 * i) * length * length;
-    }
-    caster.compact = !leaves && (draw.vertex.lighting.use[0] || diagonal < 650 * 650);
-    if (draw.textures[0] && (leaves || draw.fragment.test[0]))
-    {
-        caster.texture = draw.textures[0];
-        caster.texture->pending = true;
-        caster.sampler = draw.samplers[0];
-        caster.cut = std::max(draw.fragment.test[1], leaves ? 128u : 1u) / 255.0f;
-    }
-    return true;
-}
-
 void gpu_release_meshes(Gpu_mesh_buffers* buffers)
 {
     if (!buffers)
@@ -4168,16 +4183,6 @@ static void submit(const Gpu_draw& draw, std::span<const Gpu_vertex> vertices, s
         }
         return;
     }
-    if (recording_casters && draw.target->deferred)
-    {
-        const bool kept = billboards.empty() && record_caster(draw, vertices, (uint32_t)first_vertex, (uint32_t)first_index, (uint32_t)indices.size(), mesh, cached);
-        if (!kept && !mesh && !cached)
-        {
-            used_vertices = first_vertex;
-            used_indices = first_index;
-        }
-        return;
-    }
     if (game->options.focus_interactions && draw.depth && draw.pipeline.depth_write && !draw.vertex.mode[0] && draw.vertex.projection[11])
         focus_camera(draw);
     Command command;
@@ -4225,16 +4230,6 @@ static void submit(const Gpu_draw& draw, std::span<const Gpu_vertex> vertices, s
                            particles ? uint32_t(billboards.size() / sizeof(Gpu_particle)) * 4 :
                            billboards.empty() ? (uint32_t)vertices.size() : (uint32_t)billboards.size() / billboard_stride;
     route_draw(command, vertices.front(), count);
-    if (SDL_getenv("HM2_LIGHTS") && (pictures_shown == 1410 || pictures_shown == 1484) && draw.vertex.lighting.use[0] && draw.depth)
-    {
-        const auto& v = draw.vertex;
-        log_line("LIT %llu verts %u at %.0f %.0f %.0f scene ambient %.3f %.3f %.3f", pictures_shown, count, v.world_view[12], v.world_view[13], v.world_view[14], v.lighting.scene_ambient[0], v.lighting.scene_ambient[1], v.lighting.scene_ambient[2]);
-        for (uint32_t i = 0; i < v.lighting.use[1]; ++i)
-        {
-            const Gpu_light& l = v.lighting.lights[i];
-            log_line("  L type %.0f diffuse %.3f %.3f %.3f ambient %.3f %.3f %.3f pos %.0f %.0f %.0f dir %.2f %.2f %.2f range %.0f att %.4f %.5f %.7f", l.position[3], l.diffuse[0], l.diffuse[1], l.diffuse[2], l.ambient[0], l.ambient[1], l.ambient[2], l.position[0], l.position[1], l.position[2], l.direction[0], l.direction[1], l.direction[2], l.direction[3], l.attenuation[0], l.attenuation[1], l.attenuation[2]);
-        }
-    }
     bound_caster(command, vertices);
     // Select a wrapped single-stage world surface only. Apply the same UV
     // transform as fixed_vertex before deciding if a material repeats.
@@ -4328,16 +4323,8 @@ static void submit(const Gpu_draw& draw, std::span<const Gpu_vertex> vertices, s
         trace.mesh = mesh;
         trace.cached = cached;
         std::copy_n(draw.vertex.world_view, 16, trace.view);
-        if (const auto* lamps = SDL_getenv("HM2_NO_LAMPS") ? nullptr : vertex_lamps(address, vertices.front()))
-        {
+        if (const auto* lamps = vertex_lamps(address, vertices.front()))
             trace.scene->add_lamps(trace.view, *lamps);
-            if (SDL_getenv("HM2_LIGHTS") && (pictures_shown == 1410 || pictures_shown == 1484))
-                for (const Lamp& l : *lamps)
-                {
-                    const float* m = trace.view; const float* q = l.centre;
-                    log_line("LAMP %llu at %.0f %.0f %.0f colour %.3f %.3f %.3f inner %.0f radius %.0f tint %08x", pictures_shown, q[0]*m[0]+q[1]*m[4]+q[2]*m[8]+m[12], q[0]*m[1]+q[1]*m[5]+q[2]*m[9]+m[13], q[0]*m[2]+q[1]*m[6]+q[2]*m[10]+m[14], l.colour[0], l.colour[1], l.colour[2], l.inner, l.radius, vertices.front().diffuse);
-                }
-        }
         const Gpu_texture* t = draw.textures[0];
         const Gpu_texture* values = t ? (t->properties ? t->properties : t->material) : nullptr;
         trace.colour = t ? t->average : 0xff888888;
@@ -4430,8 +4417,6 @@ void gpu_draw(const Gpu_draw& draw, const Gpu_mesh& mesh)
 
 void gpu_clear(Gpu_texture* target, Gpu_texture* depth, uint32_t flags, uint32_t colour, float z, uint32_t stencil)
 {
-    if (recording_casters && target->deferred)
-        return;
     // Surfaces already drawn are lit before their picture or depth goes away.
     if (target->deferred && !target->deferred->done && !target->deferred->solids.empty() && !target->resolved)
         light_surfaces(*target->deferred, target->scene ? target->scene : target);
@@ -4519,21 +4504,14 @@ bool gpu_shadow_light(float* direction)
     return game->options.shadows;
 }
 
-void gpu_begin_casters()
+void gpu_set_occluders(std::span<const Gpu_occluder> level)
 {
+    level_geometry.assign(level.begin(), level.end());
+    if (!level.empty())
+        return;
+    // The meshes are about to go.
     hidden_casters.clear();
-    recording_casters = true;
-}
-
-void gpu_end_casters()
-{
-    hidden_view = camera_view();
-    recording_casters = false;
-}
-
-bool gpu_recording_casters()
-{
-    return recording_casters;
+    finish_triangles();
 }
 
 void gpu_choose(const Graphics_choice& choice)

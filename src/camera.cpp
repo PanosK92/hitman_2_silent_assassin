@@ -1,6 +1,7 @@
 #include "camera.h"
 #include "wheel.h"
 #include "gpu.h"
+#include "occluders.h"
 #include "host.h"
 #include "imports.h"
 #include <SDL3/SDL.h>
@@ -133,6 +134,7 @@ uint32_t draw_level_with_casters(Cpu& c)
         }
         c.wr32(self + plane_count, kept);
     }
+    occluders_collect(c);
     c.r[1] = self;
     const uint32_t result = call_guest(draw_level, {arg(c, 0)}, true);
     if (stretch)
