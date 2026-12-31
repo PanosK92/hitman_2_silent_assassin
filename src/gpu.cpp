@@ -300,6 +300,7 @@ SDL_GPUBuffer* terrain_buffer = nullptr;
 uint32_t terrain_capacity = 0;
 SDL_GPUComputePipeline* compressor = nullptr;
 bool whole_blocks = false; // Direct3D 12 copies whole compressed blocks, Vulkan a small level's own size
+bool anisotropic_point_mips = false; // Direct3D 12 can filter anisotropically within one mip level; Windows 10 and older drivers cannot
 SDL_GPUShader* vertex_shader = nullptr;
 SDL_GPUShader* particle_shader = nullptr;
 SDL_GPUShader* fragment_shader = nullptr;
@@ -716,6 +717,15 @@ SDL_GPUSampler* sampler_of(const Gpu_sampler_state& state)
     info.address_mode_w = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE;
     info.mip_lod_bias = state.bias;
     info.enable_anisotropy = state.minify == 3 && state.anisotropy > 1;
+    // SDL combines these filters without checking the result. Direct3D 12 removes the device (0x887A0001) for one it does
+    // not know, and CreateSampler reports nothing, so the next unrelated call fails instead.
+    if (info.enable_anisotropy && whole_blocks)
+    {
+        if (info.mag_filter == SDL_GPU_FILTER_NEAREST)
+            info.enable_anisotropy = false; // no such filter exists; keep the sharp magnification
+        else if (!anisotropic_point_mips)
+            info.mipmap_mode = SDL_GPU_SAMPLERMIPMAPMODE_LINEAR;
+    }
     info.max_anisotropy = (float)state.anisotropy;
     info.max_lod = state.mip ? 1000.0f : 0.0f;
     SDL_GPUSampler* sampler = SDL_CreateGPUSampler(device, &info);
@@ -3146,6 +3156,9 @@ void gpu_start()
     {
         auto* native = native_device();
         hitman::set_crash_d3d12_device(native);
+        D3D12_FEATURE_DATA_D3D12_OPTIONS19 filters = {};
+        anisotropic_point_mips = native && SUCCEEDED(native->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS19, &filters, sizeof(filters))) &&
+                                 filters.AnisoFilterWithPointMipSupported;
         D3D12_FEATURE_DATA_D3D12_OPTIONS options = {};
         if (native && SUCCEEDED(native->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, &options, sizeof(options))) &&
             options.DoublePrecisionFloatShaderOps)
