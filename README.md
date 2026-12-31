@@ -102,7 +102,7 @@ I used AI to extend both sides of all 20 loading pictures and the mission briefi
 
 - **Loading screens.** The artwork meets cleanly at the old 4:3 edges. The red progress bar fills inside its painted frame.
 - **Mission briefings.** The briefing, objectives and Quit sit on the left. Additional Files and Continue sit on the right. Missions stays centred. The clickable areas move with the buttons.
-- **Main menu.** I replaced the old upscale with a redrawn logo and a new high-resolution portrait of 47. Both appear at every aspect ratio, with the original animated smoke.
+- **Main menu.** The comparison shows the original 640 × 480 menu centred on a widescreen display alongside the new 16:9 layout. The redrawn logo and high-resolution portrait of 47 appear at every aspect ratio, with the original animated smoke.
 
 [Drag the divider on the project page](https://panoskarabelas.com/ports/hitman-2-silent-assassin/#widescreen) or open any screenshot below at full size.
 
@@ -110,7 +110,7 @@ I used AI to extend both sides of all 20 loading pictures and the mission briefi
 | --- | --- |
 | [![Anathema loading screen stretched to 21:9](docs/media/widescreen-loading-before.png)](docs/media/widescreen-loading-before.png) | [![Anathema loading screen with an extended desk at 21:9](docs/media/widescreen-loading-after.png)](docs/media/widescreen-loading-after.png) |
 | [![St. Petersburg Stakeout briefing surrounded by black borders at 21:9](docs/media/widescreen-briefing-before.png)](docs/media/widescreen-briefing-before.png) | [![Full-height briefing with controls at the edges at 21:9](docs/media/widescreen-briefing-after.png)](docs/media/widescreen-briefing-after.png) |
-| [![Main menu with the previous upscale at 2560 × 1440](docs/media/widescreen-menu-before.png)](docs/media/widescreen-menu-before.png) | [![Main menu with the redrawn logo and portrait at 2560 × 1440](docs/media/widescreen-menu-after.png)](docs/media/widescreen-menu-after.png) |
+| [![Original 4:3 menu with low-resolution textures and black bars on either side](docs/media/widescreen-menu-before.png)](docs/media/widescreen-menu-before.png) | [![Widescreen 16:9 menu with the redrawn logo and portrait at 2560 × 1440](docs/media/widescreen-menu-after.png)](docs/media/widescreen-menu-after.png) |
 
 ## Graphics
 
