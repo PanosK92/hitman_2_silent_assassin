@@ -129,9 +129,16 @@ jobs:
           {
             echo "## Hitman 2: Silent Assassin v$VERSION"
             echo
-            echo 'Download hitman_2_silent_assassin_windows.exe to a writable folder. Start Steam with your English copy of Hitman 2: Silent Assassin installed. Run the launcher and select hitman2.exe if prompted.'
+            echo "### What's Changed"
+            git log "${previous:+$previous..}HEAD" --no-merges --pretty=format:'- %s (%h)' |
+              grep -vF '[skip release]' || echo "- Maintenance update ($(git rev-parse --short HEAD))"
             echo
-            echo 'Existing installations can update directly in the launcher. The executable carries the original Gurdwara restoration files.'
+            echo '---'
+            echo
+            echo '### How to Install / Update'
+            echo "- **Windows (x64):** Download \`hitman_2_silent_assassin_windows.exe\` to a writable folder and run it. If already installed, update to **v$VERSION** directly in the launcher."
+            echo '- **First time?** Start Steam with your English copy of Hitman 2: Silent Assassin installed. Run the launcher and select `hitman2.exe` if prompted.'
+            echo '- The executable carries the original Gurdwara restoration files.'
             echo
             python3 - <<'PY'
           import os
@@ -163,10 +170,6 @@ jobs:
               print("Close the game. Extract each pack so its folder sits directly beside `hitman_2_silent_assassin_windows.exe`. Enable the matching option in the launcher.\n")
               print(*packs, sep="\n", end="\n\n")
           PY
-            echo "### Changes"
-            git log "${previous:+$previous..}HEAD" --no-merges --pretty=format:'- %s (%h)' |
-              grep -vF '[skip release]' || echo '- Maintenance update'
-            echo
           } > notes.md
           gh release create "v$VERSION" --target "$GITHUB_SHA" --latest \
             --title "Hitman 2: Silent Assassin v$VERSION" --notes-file notes.md \
