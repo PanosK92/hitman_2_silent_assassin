@@ -188,11 +188,11 @@ std::vector<Field> restore()
                 "Restart applies to the current map. The timer covers both legs on uninterrupted runs. You can still start At the Gates separately.";
         else if (f.key == "restored_rosary")
             f.help =
-                "The inventory contains a name and description for rosary beads. When 47 prepares the wire, the game still checks for a rosary "
-                "and looks for a distinct animation. The playable item and its animation are missing.\n\n"
-                "That check suggests the beads were an alternative to the fiber wire. We made a new strand of beads and a cross, "
-                "restored the original inventory text and reused the wire animations.\n\n"
-                "Select Rosary beads in place of the fiber wire. The same approach and timing apply.";
+                "The original inventory contains a name and description for rosary beads. When 47 prepares the wire, "
+                "the game still checks for a rosary sound cue.\n\n"
+                "This restores the inventory text and replaces the fiber wire with a rosary. "
+                "The beads and cross follow 47’s hands during the original animation. "
+                "The model is included and works with Remastered weapons off.";
         else if (f.key == "poison_syringe")
             f.help =
                 "The inventory lists a close combat syringe with poison. The game also checks for poison by name during a close attack "

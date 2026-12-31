@@ -778,7 +778,7 @@ void expand_triangles()
     {
         const auto vertices = d.mesh ? std::span<const Gpu_vertex>(d.mesh->vertices)
                                      : std::span<const Gpu_vertex>(d.cached ? strips.vertices : frame_vertices).subspan(d.vertex, d.vertices);
-        const auto indices = d.mesh ? std::span<const uint32_t>(d.mesh->indices)
+        const auto indices = d.mesh ? std::span<const uint32_t>(d.mesh->indices).first(d.indices)
                                     : std::span<const uint32_t>(d.cached ? strips.indices : frame_indices).subspan(d.index, d.indices);
         const auto patches = std::span<const Terrain_patch>(terrain.patches).subspan(d.patch, d.patches);
         if (d.scene != scene)
@@ -4175,7 +4175,7 @@ Gpu_geometry gpu_allocate(size_t vertices, size_t indices)
     return {std::span(frame_vertices).first(used_vertices).last(vertices), std::span(frame_indices).first(used_indices).last(indices)};
 }
 
-void gpu_draw(const Gpu_draw& draw, const std::vector<Gpu_vertex>& vertices, const std::vector<uint32_t>& indices)
+void gpu_draw(const Gpu_draw& draw, const std::vector<Gpu_vertex>& vertices, std::span<const uint32_t> indices)
 {
     const auto geometry = gpu_allocate(vertices.size(), indices.size());
     std::copy(vertices.begin(), vertices.end(), geometry.vertices.begin());
@@ -4420,12 +4420,13 @@ void gpu_submit(const Gpu_draw& draw, Gpu_geometry geometry, uint32_t address, s
     submit(draw, geometry.vertices, geometry.indices, address, nullptr, billboards, cached);
 }
 
-void gpu_draw(const Gpu_draw& draw, const Gpu_mesh& mesh)
+void gpu_draw(const Gpu_draw& draw, const Gpu_mesh& mesh, uint32_t index_count)
 {
+    const auto indices = std::span<const uint32_t>(mesh.indices).first(std::min<size_t>(index_count, mesh.indices.size()));
     if (mesh.buffers)
-        submit(draw, mesh.vertices, mesh.indices, 0, &mesh);
+        submit(draw, mesh.vertices, indices, 0, &mesh);
     else
-        gpu_draw(draw, mesh.vertices, mesh.indices);
+        gpu_draw(draw, mesh.vertices, indices);
 }
 
 void gpu_clear(Gpu_texture* target, Gpu_texture* depth, uint32_t flags, uint32_t colour, float z, uint32_t stencil)

@@ -158,10 +158,15 @@ bool gear_syringe()
     return game->options.poison_syringe && !hospital;
 }
 
+bool gear_rosary_model(const std::string& name)
+{
+    return name == "rosary" || name == "rosary_handle" || name == "rosary_strand";
+}
+
 bool gear_model(const std::string& name)
 {
     const auto& options = game->options;
-    if (name == "rosary" || name == "rosary_handle")
+    if (gear_rosary_model(name))
         return options.restored_rosary;
     if (name == "poison_syringe")
         return options.poison_syringe;

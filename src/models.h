@@ -3,6 +3,7 @@
 #include "textures.h"
 #include <bitset>
 #include <future>
+#include <istream>
 #include <map>
 #include <unordered_map>
 
@@ -31,6 +32,8 @@ private:
     struct Level : Gpu_mesh
     {
         float error = 0; // furthest distance from the whole model, in its own units
+        std::vector<uint32_t> strand_indices;
+        void order_strand();
     };
     struct Mesh
     {
@@ -70,7 +73,7 @@ private:
     std::vector<std::unique_ptr<Mesh>> meshes;
     Gpu_mesh_buffers* buffers = nullptr;
     std::future<void> optimizing;
-    bool read(const std::filesystem::path& path);
+    bool read(const std::filesystem::path& path, std::istream& in);
 };
 
 void sling_skin(Cpu& c, uint32_t destination);

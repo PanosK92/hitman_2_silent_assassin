@@ -38,3 +38,8 @@ C6_3_LOADPICTURE RCDATA "widescreen/c6-3.png"
 C7_1_LOADPICTURE RCDATA "widescreen/c7-1.png"
 C8_1_LOADPICTURE RCDATA "widescreen/c8-1.png"
 MISSIONBRIEFING_BACKGROUND RCDATA "widescreen/briefing.png"
+
+// Folded inventory prop, hand attachments and the animated span between them.
+ROSARY RCDATA "rosary/rosary.mesh"
+ROSARY_HANDLE RCDATA "rosary/rosary_handle.mesh"
+ROSARY_STRAND RCDATA "rosary/rosary_strand.mesh"

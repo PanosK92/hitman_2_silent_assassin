@@ -182,7 +182,7 @@ struct Gpu_mesh
 };
 Gpu_mesh_buffers* gpu_load_meshes(std::span<Gpu_mesh*> meshes);
 void gpu_release_meshes(Gpu_mesh_buffers* buffers);
-void gpu_draw(const Gpu_draw& draw, const Gpu_mesh& mesh);
+void gpu_draw(const Gpu_draw& draw, const Gpu_mesh& mesh, uint32_t index_count = UINT32_MAX);
 // A part of the level's geometry, in the world's space. The parts of one object follow each other.
 struct Gpu_occluder
 {
@@ -213,7 +213,7 @@ bool gpu_submit_particles(const Gpu_draw& draw, const Gpu_vertex& first, std::sp
                           const float* basis, uint32_t colour, bool double_precision, std::span<const uint16_t, 6> quad);
 
 void gpu_submit(const Gpu_draw& draw, Gpu_geometry geometry, uint32_t address, std::span<const uint8_t> billboards = {}, bool cached = false);
-void gpu_draw(const Gpu_draw& draw, const std::vector<Gpu_vertex>& vertices, const std::vector<uint32_t>& indices);
+void gpu_draw(const Gpu_draw& draw, const std::vector<Gpu_vertex>& vertices, std::span<const uint32_t> indices);
 // Clears whole attachments; flags as in IDirect3DDevice8::Clear (1 target, 2 depth, 4 stencil).
 void gpu_clear(Gpu_texture* target, Gpu_texture* depth, uint32_t flags, uint32_t colour, float z, uint32_t stencil);
 // Submits the frame and hands `target` to the window; waits for the display so the game keeps its pace.

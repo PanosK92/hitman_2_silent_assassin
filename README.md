@@ -167,12 +167,14 @@ With modern controls enabled, the mouse orbits the camera while WASD moves 47 re
 
 ## Cut content
 
-The English game files contain thirteen recordings for the confession at Gontranno. The scene plays only eight. The Cut Content section lets you hear the full exchange and explore other discoveries, one at a time.
+The original inventory files still have a name and description for a rosary. Turn on **Cut Content → Rosary beads** and 47 uses it in place of the fibre wire. The beads and cross follow his hands throughout the animation. The model is built in and works with **Remastered weapons** off.
 
-- **Restored confession.** Father Vittorio’s missing reply still had a subtitle. I transcribed the other four lines and extended the camera pan by about 33 seconds so the conversation can finish.
+[![47 raises the rosary between his gloved hands behind a guard in Kuala Lumpur.](docs/media/rosary.png)](docs/media/rosary.png)
+
+- **Restored confession.** The English game files contain thirteen recordings for the confession at Gontranno. The scene plays only eight. Father Vittorio’s missing reply still had a subtitle. I transcribed the other four lines and extended the camera pan by about 33 seconds so the conversation can finish.
 - **Diana’s training tips.** Diana can now explain why the laptop flashes and beeps. Two more unused recordings guide you through picking up equipment and trying it out.
 - **Opening monologue.** An unused recording and subtitle place a line from 47 in the opening scene. I chose a moment for it at the end of his prayer because the original cue is missing.
-- **Rosary and poison syringe.** Both names survived in the inventory files. I reconstructed the rosary using the fibre wire slot and brought back the syringe using unused injection animations. Their original placement remains unknown. The new models require separate assets.
+- **Poison syringe.** The syringe’s name also survived in the inventory files. It uses the game’s unused injection animations. Its model comes with the optional weapons pack.
 - **Hidden Valley Gauntlet.** The game retains a shared title and numbered terrain sections across two maps. This reconstruction links Hidden Valley and At the Gates, carrying health, remaining saves and statistics into the second mission. You still load the second map, then see one results screen at the castle.
 - **Kirov Park Meeting.** Two soldiers now supply their missing uniforms. Three bodyguards give you the suits they actually wear, using disguises already present in the mission.
 - **Uncensored.** Steam's version 1.02 edits the three Gurdwara missions. This brings back the original scenes: five female cult members, gurdwara in the briefing, the Kali lines and a muted slur in Temple City Ambush; three bottles, a guard's line and the original posters and boxes in The Death of Hannelore; and the Hindu carvings, posters, PharmaShiva boxes and two spoken lines in Terminal Hospitality. Only those three missions change. A save made inside one keeps the version it was made in.

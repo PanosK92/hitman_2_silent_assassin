@@ -7,6 +7,8 @@
 #include <execution>
 #include <fstream>
 #include <meshoptimizer.h>
+#include <sstream>
+#include <windows.h>
 
 // The packed render-only format produced by tools/weapons/export.py.
 namespace
@@ -25,6 +27,34 @@ struct Vertex
     float position[3], normal[3], uv[2];
 };
 static_assert(sizeof(Header) == 16 && sizeof(Packed_section) == 16 && sizeof(Vertex) == 32);
+
+// The same four tiles as the optional finishes atlas. Keep the rosary usable
+// on a clean install, independently of the other weapon models.
+Gpu_texture* rosary_material()
+{
+    Texture_file file;
+    file.width = file.height = 64;
+    auto& colour = file.levels.emplace_back(64 * 64 * 4);
+    auto& material = file.material.emplace_back(64 * 64 * 4);
+    auto tile = [&](int index, uint32_t rgb, uint8_t roughness, uint8_t metal)
+    {
+        for (int y = 0; y < 16; ++y)
+            for (int x = 0; x < 16; ++x)
+            {
+                const int at = ((index / 4 * 16 + y) * 64 + index % 4 * 16 + x) * 4;
+                const uint32_t pixel = 0xff000000 | rgb;
+                std::memcpy(colour.data() + at, &pixel, 4);
+                material[at] = roughness;
+                material[at + 1] = material[at + 2] = 128;
+                material[at + 3] = metal;
+            }
+    };
+    tile(5, 0x7b4325, 114, 0);   // walnut
+    tile(6, 0x80301b, 75, 0);    // rosewood
+    tile(10, 0xfabc4b, 78, 250); // gold
+    tile(11, 0xc89f5b, 97, 240); // brass
+    return upload_override(file, true);
+}
 
 // FVF 0x152 retains position and UV when software lighting rewrites its colour.
 // Check three corners as well as the count, since weapons share many textures
@@ -48,6 +78,28 @@ uint64_t signature(const void* data, uint32_t count, bool scenery)
 }
 }
 
+// The cross is at the origin. Bead centres are one centimetre apart along Z.
+// Group each pair of beads and its links once so a shorter grip can use a
+// prefix of the same resident index buffer, even at lower detail levels.
+void Model_pack::Level::order_strand()
+{
+    std::array<std::vector<uint32_t>, 28> pairs;
+    for (size_t i = 0; i < indices.size(); i += 3)
+    {
+        float end = 0;
+        for (size_t j = i; j < i + 3; ++j)
+            end = std::max(end, std::abs(vertices[indices[j]].position[2]));
+        auto& pair = pairs[std::min<size_t>(std::lround(end), pairs.size() - 1)];
+        pair.insert(pair.end(), indices.begin() + i, indices.begin() + i + 3);
+    }
+    indices.clear();
+    for (const auto& pair : pairs)
+    {
+        indices.insert(indices.end(), pair.begin(), pair.end());
+        strand_indices.push_back((uint32_t)indices.size());
+    }
+}
+
 // Order the triangles for the GPU and build simpler versions for a distance. Each level starts from the
 // one before it, so their errors add up. Leaf cards are separate rectangles that cannot be simplified.
 void Model_pack::Mesh::optimize(bool simplify)
@@ -66,6 +118,8 @@ void Model_pack::Mesh::optimize(bool simplify)
         level.vertices.resize(meshopt_optimizeVertexFetch(level.vertices.data(), list.data(), list.size(), vertices.data(), vertices.size(), stride));
         level.vertices.shrink_to_fit();
         level.indices = std::move(list);
+        if (rosary && name == "rosary_strand")
+            level.order_strand();
         level.error = error;
     };
     add(indices, 0);
@@ -118,9 +172,8 @@ const Model_pack::Level& Model_pack::Mesh::level(const Gpu_draw& draw) const
     return levels[chosen];
 }
 
-bool Model_pack::read(const std::filesystem::path& path)
+bool Model_pack::read(const std::filesystem::path& path, std::istream& in)
 {
-    std::ifstream in(path, std::ios::binary);
     Header header;
     if (!in.read(reinterpret_cast<char*>(&header), sizeof(header)) || header.magic != 0x314d5057 ||
         !header.matches || header.matches > 128 || !header.vertices || header.vertices > 150000 ||
@@ -182,7 +235,7 @@ bool Model_pack::read(const std::filesystem::path& path)
         mesh->radius = std::hypot(mesh->radius, (hi->position[axis] - lo->position[axis]) * 0.5f);
     }
     mesh->syringe = name == "poison_syringe";
-    mesh->rosary = name == "rosary" || name == "rosary_handle";
+    mesh->rosary = gear_rosary_model(name);
     // Cypresses inherit MODULATE2X from the original prelit mesh. Their
     // generated vertices have no painted light, so white doubled every
     // channel without GI. Supply a neutral canopy fill for that path.
@@ -204,7 +257,7 @@ bool Model_pack::read(const std::filesystem::path& path)
     // occurrence while the remaining meshes are still being read.
     auto [it, inserted] = sheets.try_emplace(name);
     mesh->sheet = &it->second;
-    if (inserted)
+    if (inserted && (!mesh->rosary || std::filesystem::exists(path.parent_path() / std::filesystem::u8path(name + ".png"), error)))
         mesh->sheet->pending = model_material(path.parent_path() / std::filesystem::u8path(name));
     meshes.push_back(std::move(mesh));
     return true;
@@ -217,14 +270,33 @@ void Model_pack::start(const char* directory, bool cutout)
     const auto folder = game->package / directory;
     std::error_code error;
     std::filesystem::create_directories(folder, error);
-    if (error)
-        return;
     for (auto at = std::filesystem::directory_iterator(folder, error); !error && at != std::filesystem::directory_iterator(); at.increment(error))
     {
+        if (at->path().extension() != ".mesh" || meshes.size() >= 128)
+            continue;
         if (label == "weapons" && !gear_model(at->path().stem().u8string()))
             continue;
-        if (at->path().extension() == ".mesh" && meshes.size() < 128 && !read(at->path()))
+        std::ifstream in(at->path(), std::ios::binary);
+        if (!read(at->path(), in))
             log_line("Ignoring invalid model %s", at->path().filename().u8string().c_str());
+    }
+    // ZPianoWirePart::Draw (0x503630) submits two handles and a third, separate
+    // 12-vertex strand. The game orients local Z between the hands and scales
+    // just that axis. Older packs only supplied the folded prop and the handles.
+    if (label == "weapons" && game->options.restored_rosary)
+    {
+        for (const char* name : {"rosary", "rosary_handle", "rosary_strand"})
+        {
+            if (std::any_of(meshes.begin(), meshes.end(), [name](const auto& mesh) { return mesh->name == name; }))
+                continue;
+            const HRSRC entry = FindResourceA(nullptr, name, MAKEINTRESOURCEA(10));
+            const HGLOBAL data = entry ? LoadResource(nullptr, entry) : nullptr;
+            if (!data)
+                fatal("Missing rosary model %s", name);
+            std::istringstream in(std::string(static_cast<const char*>(LockResource(data)), SizeofResource(nullptr, entry)));
+            if (!read(folder / (std::string(name) + ".mesh"), in))
+                log_line("Could not bind rosary model %s", name);
+        }
     }
     // The materials are read at the same time. finish_loading waits for both.
     optimizing = std::async(std::launch::async, [this]
@@ -270,9 +342,18 @@ void Model_pack::finish_loading()
     }
     std::vector<Gpu_mesh*> resident;
     for (const auto& mesh : meshes)
+    {
+        if (mesh->rosary && !mesh->sheet->atlas)
+        {
+            auto& fallback = sheets["<rosary>"];
+            if (!fallback.atlas)
+                fallback.atlas = rosary_material();
+            mesh->sheet = &fallback;
+        }
         if (mesh->sheet->atlas)
             for (Level& level : mesh->levels)
                 resident.push_back(&level);
+    }
     buffers = gpu_load_meshes(resident);
 }
 
@@ -366,8 +447,24 @@ bool Model_pack::draw(const Gpu_draw& source, uint32_t count, const void* vertic
         draw.grass = false;
         draw.stock_cypress = false;
         draw.thin_leaves = masked && !mesh->opaque && source.stock_cypress;
-        const Level& level = mesh->level(draw);
-        gpu_draw(draw, level);
+        if (mesh->rosary && !game->options.advanced_renderer && draw.fragment.colour[0][0] == 5)
+            draw.fragment.colour[0][0] = 4; // The beads have no baked shading to compensate for MODULATE2X.
+        if (mesh->rosary && mesh->name == "rosary_strand")
+        {
+            // 0x503cca scales the 22 cm wire along local Z. Let the beads pass
+            // through the gloves while keeping the beads and cross rigid.
+            float* z = draw.vertex.world_view + 8;
+            const float stretch = std::hypot(z[0], z[1], z[2]);
+            if (!(stretch > 0))
+                return true;
+            for (int i = 0; i < 3; ++i)
+                z[i] /= stretch;
+            const Level& level = mesh->level(draw);
+            const auto pairs = std::clamp(std::lround(11 * stretch), 2L, (long)level.strand_indices.size() - 1);
+            gpu_draw(draw, level, level.strand_indices[pairs]);
+        }
+        else
+            gpu_draw(draw, mesh->level(draw));
     }
     return true;
 }
