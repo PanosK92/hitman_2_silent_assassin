@@ -6,6 +6,26 @@
 
 [Project page](https://panoskarabelas.com/ports/hitman-2-silent-assassin/) · [GitHub Releases](https://github.com/PanosK92/hitman_2_silent_assassin/releases) · [Report a bug](https://github.com/PanosK92/hitman_2_silent_assassin/issues)
 
+## Features
+
+Most of these are options in the launcher, so you can mix the original game with the changes you like.
+
+- **Modern display.** 4K, HDR, 21:9 widescreen, an adjustable field of view and sharp menus, text and cursor.
+- **Advanced renderer.** Real-time shadows, volumetric light, path traced bounce light, motion blur, 3D grass and characters lit by the lamps around them.
+- **Upscaling and frame generation.** DLSS, FSR and XeSS for higher frame rates and smoother motion.
+- **Direct3D 12 and Vulkan.** If Direct3D 12 fails as the game starts, the launcher tries again with Vulkan.
+- **Controller support.** Play with a gamepad, including the menus and the equipment wheel.
+- **Modern controls.** Free camera, raw mouse input, hold to aim, an equipment wheel and faster sneaking.
+- **Fairer guards.** Guards investigate before they shoot, and Fair night vision stops them spotting you from nowhere in Hidden Valley and At the Gates.
+- **Modern animations.** 47 plants his feet on slopes and carries bodies on his shoulder.
+- **Remastered assets.** Optional packs replace weapons, scenery and textures.
+- **Restored content.** The full confession, 47’s opening monologue, Diana’s training tips, the rosary and the poison syringe.
+- **Uncensored.** The three Gurdwara missions as they were before version 1.02 edited them.
+- **Bug fixes and cheats.** Realistic bullet speed, less knockback, free flight, silent footsteps, unlimited ammunition and more.
+- **Faster loading.** Textures load in parallel, and models and lighting prepare while you are in the main menu.
+- **Launcher with updates.** Every setting in one window, with checked updates from GitHub and crash reports you choose to share.
+- **Linux and Steam Deck.** Experimental support through Proton.
+
 ## Play on Windows
 
 You need Windows x64, Direct3D 12 or Vulkan and your own copy of the [English Steam edition of Hitman 2: Silent Assassin](https://store.steampowered.com/app/6850/).
