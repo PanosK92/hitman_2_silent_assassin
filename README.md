@@ -21,7 +21,8 @@ Most of these are options in the launcher, so you can mix the original game with
 - **Remastered assets.** Optional packs replace weapons, scenery and textures.
 - **Restored content.** The full confession, 47’s opening monologue, Diana’s training tips, the rosary and the poison syringe.
 - **Uncensored.** The three Gurdwara missions as they were before version 1.02 edited them. The executable carries the files those missions need.
-- **Bug fixes and cheats.** Realistic bullet speed, less knockback, free flight, silent footsteps, unlimited ammunition and more.
+- **Sound.** EAX room effects and up to 64 sounds at once.
+- **Bug fixes and cheats.** Sniper scope crash fixed, realistic bullet speed, less knockback, free flight, silent footsteps, unlimited ammunition and more.
 - **Faster loading.** Textures load in parallel, and models and lighting prepare while you are in the main menu.
 - **Launcher with updates.** Every setting in one window, with checked updates from GitHub and crash reports you choose to share.
 - **Linux and Steam Deck.** Experimental support through Proton.
@@ -52,6 +53,9 @@ Close the game and extract each ZIP beside `hitman_2_silent_assassin_windows.exe
 | `Ctrl+M` | Free the mouse pointer during play. Left click inside the game to resume without firing |
 | `Tab` | Open the equipment wheel with Modern inventory enabled |
 | `F10` | Save a numbered PNG beside the executable |
+| `Alt+Enter` | Switch between the window and fullscreen |
+| `Ctrl+N` | Start or stop free flight |
+| `F8` | Finish the mission, with the Finish mission cheat enabled |
 
 Menus leave the pointer free. On widescreen displays, the main menu buttons and their clickable areas move together. The game draws a sharper cursor and switches to raw mouse input for camera movement during play.
 
@@ -102,11 +106,17 @@ Both shots were taken in 4K with a 90° field of view and the camera 3 metres be
 
 - **Advanced renderer.** The master switch enables deferred shading, per-pixel motion vectors and compressed texture caching. It also breaks up repeating texture patterns. Compatible material maps add physically based shading and parallax.
 - **Terrain.** Grass adds individual blades to grassy surfaces. Tessellation smooths the outline of selected cliffs in Sicily.
-- **Light and shadow.** Real-time shadows follow moving objects. Enable volumetric lighting to see shafts of sunlight between the cypress trees. Aether GI adds bounced light on Direct3D 12 GPUs with DXR 1.1.
+- **Light and shadow.** Real-time shadows follow moving objects. Enable volumetric lighting to see shafts of sunlight between the cypress trees. Aether GI adds bounced light on Direct3D 12 GPUs with DXR 1.1. Ambient occlusion darkens corners and places where surfaces meet. Screen-space shadows add fine contact shadows.
 - **Upscaling.** Choose DLSS, FSR or XeSS on supported Direct3D 12 hardware. Modes range from native antialiasing to Ultra Performance. Unsupported selections fall back to native resolution.
 - **Frame generation.** Show extra pictures between the drawn ones, made by the upscaler you chose. DLSS reaches 6× on RTX 50 cards and 2× on RTX 40. XeSS reaches 4× on Intel GPUs and 2× on others. FSR offers 2×. Auto picks a multiplier that fills your monitor's refresh rate. It needs Direct3D 12 and the advanced renderer. DLSS also needs Hardware-accelerated GPU scheduling in Windows. Motion looks smoother, but controls do not respond faster.
 - **Motion blur.** Moving objects and camera pans blur independently. The HUD and menus stay sharp.
 - **Display and text.** Choose the original 4:3 view or switch to 16:10, 16:9 or 21:9. HD fonts redraw menu text, subtitles and the HUD at high resolution. F10 saves a numbered PNG beside the executable, converting HDR to sRGB.
+- **Window and frame rate.** Play in a window, borderless or fullscreen, with VSync, an FPS limit and gamma control. Skip intros goes straight to the main menu.
+- **Camera and detail.** Set the field of view from 50° to 120° and the camera distance from 1.5 to 10 metres. You can also adjust draw distance, object detail, texture filtering, weather and blood.
+
+## Sound
+
+EAX room effects add echo that fits the room and muffle sounds behind walls. Up to 64 sounds can play at once, compared with 16 in the original. Effects, music and speech have separate volumes.
 
 ## Weapon remasters
 
@@ -157,6 +167,18 @@ Both bullet fixes start enabled. Cheats start off and can be switched on individ
 - **Explore the map.** Press Ctrl+N to fly through walls. Use WASD to move, Space to rise, Ctrl to descend and Shift to speed up. Return to open ground before switching it off.
 - **Test a route.** Try silent footsteps, double speed or guards who ignore you. Scripted events can still happen. You can also grant weapons, prevent damage, keep unlimited ammunition or skip reloading.
 - **Finish mission.** With this cheat enabled, F8 completes a mission with your current statistics and saves campaign progress. It excludes training and the sanctuary hub.
+
+### Always fixed
+
+These fixes need no option.
+
+- **Sniper scope.** Firing and switching views through the scope no longer crashes the game.
+- **Mission loadout.** Weapons no longer flicker, lose parts or look washed out on the pre-mission screen.
+- **Menu pointer.** The pointer reaches every button at any mouse speed, and clicks land where it points.
+- **Widescreen menus.** The gun smoke in the main menu is no longer cut off at its edge.
+- **Shadows.** With real-time shadows, walls, arches and ceilings outside your view keep casting their shadows. This was easy to see in St. Petersburg.
+- **Character lighting.** With the advanced renderer, characters are lit by the lamps the original game picks for them, and dark clothing no longer shines at shallow angles.
+- **Startup errors.** Windows and driver messages in other languages now appear correctly in the launcher.
 
 ## Frequently asked questions
 
