@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <emmintrin.h>
 #include <memory>
 #include <unordered_map>
 #include <vector>
@@ -51,6 +52,17 @@ struct Place
     float turn[9], position[3];
 };
 
+// What an object of the level casts with. Nearly all of them never change, so each is only read again every few views, or as
+// soon as it gets another model, owner or flags. Those that move, or whose texture is not known yet, are read each time.
+struct Standing
+{
+    uint32_t model = 0, owner = 0, flags = 0;
+    bool known = false;
+    std::vector<Gpu_occluder> parts;
+};
+constexpr uint32_t views_between = 8;
+std::vector<Standing> standing; // for each node
+
 std::unordered_map<uint32_t, std::unique_ptr<Part>> parts; // by address in the level's data
 std::vector<std::unique_ptr<Part>> old_parts; // their place holds another now, but a frame can still use them
 std::vector<Gpu_mesh_buffers*> packs;
@@ -71,17 +83,20 @@ struct Walk
     {
         float local[12];
         std::memcpy(local, c.host(node), sizeof(local));
-        Place place;
-        for (int row = 0; row < 4; ++row)
+        const __m128 turn[3] = {_mm_loadu_ps(parent.turn), _mm_loadu_ps(parent.turn + 3), _mm_loadu_ps(parent.turn + 6)};
+        auto image = [&](const float* from, __m128 sum)
         {
-            float* to = row < 3 ? place.turn + row * 3 : place.position;
-            for (int axis = 0; axis < 3; ++axis)
-            {
-                to[axis] = row < 3 ? 0 : parent.position[axis];
-                for (int k = 0; k < 3; ++k)
-                    to[axis] += local[(row < 3 ? 2 - row : row) * 3 + k] * parent.turn[k * 3 + axis];
-            }
-        }
+            for (int k = 0; k < 3; ++k)
+                sum = _mm_add_ps(sum, _mm_mul_ps(_mm_set1_ps(from[k]), turn[k]));
+            return sum;
+        };
+        // Each row overlaps the next one by a float, which is written after it.
+        float out[13];
+        for (int row = 0; row < 3; ++row)
+            _mm_storeu_ps(out + row * 3, image(local + (2 - row) * 3, _mm_setzero_ps()));
+        _mm_storeu_ps(out + 9, image(local + 9, _mm_setr_ps(parent.position[0], parent.position[1], parent.position[2], 0)));
+        Place place;
+        std::memcpy(&place, out, sizeof(place));
         return place;
     }
 
@@ -167,13 +182,40 @@ struct Walk
 
     void visit_object(uint32_t node, const Place& parent)
     {
-        const uint32_t model = c.rd32(node + node_model);
+        const uint32_t model = c.rd32(node + node_model), owner = c.rd32(node + node_owner), flags = c.rd32(node + node_flags);
+        const uint32_t number = (node - nodes) / node_size;
         ++objects;
-        if (!model || (c.rd32(node + node_flags) & node_other) || (draw_of(node) != draw_own_model && std::ranges::find(draw_body, draw_of(node)) == std::end(draw_body)))
+        if (number >= standing.size())
+            standing.resize(number + 1);
+        Standing& object = standing[number];
+        if (object.known && object.model == model && object.owner == owner && object.flags == flags && (number + level_views) % views_between)
+        {
+            if (object.parts.empty())
+                return;
+            const Place place = place_of(node, parent);
+            for (const Gpu_occluder& part : object.parts)
+            {
+                Gpu_occluder& added = found.emplace_back(part);
+                added.object = objects;
+                std::memcpy(added.world, &place, sizeof(added.world));
+            }
+            return;
+        }
+        object.parts.clear();
+        object.model = model;
+        object.owner = owner;
+        object.flags = flags;
+        object.known = true;
+        const uint32_t draw = model && !(flags & node_other) ? draw_of(node) : 0;
+        if (!draw || (draw != draw_own_model && std::ranges::find(draw_body, draw) == std::end(draw_body)))
             return;
         const Place place = place_of(node, parent);
-        if (draw_of(node) != draw_own_model)
+        if (draw != draw_own_model)
+        {
+            object.known = false;
             return add_posed(node, place);
+        }
+        const size_t before = found.size();
         bool moves = false, ask = false;
         for (uint32_t offset = model; offset; offset = c.rd32(models + offset + part_next))
         {
@@ -190,13 +232,17 @@ struct Walk
             std::copy(part.first.begin(), part.first.end(), added.first);
             std::memcpy(added.world, &place, sizeof(added.world));
             // One object of each shape is enough to learn its texture.
-            if (added.mesh && part.see_through && part.asked < most_asked && part.asked_at != level_views && !gpu_cut_known(part.vertices, part.first.data()))
+            const bool unknown = added.mesh && part.see_through && !gpu_cut_known(part.vertices, part.first.data());
+            object.known = object.known && !unknown && !part.moves;
+            if (unknown && part.asked < most_asked && part.asked_at != level_views)
             {
                 ++part.asked;
                 part.asked_at = level_views;
                 ask = true;
             }
         }
+        if (object.known)
+            object.parts.assign(found.begin() + before, found.end());
         if (moves || ask)
             add_posed(node, place, ask);
     }
@@ -319,4 +365,5 @@ void occluders_reset()
     parts.clear();
     old_parts.clear();
     listed.clear();
+    standing.clear();
 }

@@ -68,8 +68,10 @@
 #include <future>
 #include <map>
 #include <mutex>
+#include <numeric>
 #include <stdexcept>
 #include <string_view>
+#include <tuple>
 #include <immintrin.h>
 #include <windows.h>
 #include <d3d12.h>
@@ -319,6 +321,11 @@ struct Caster
     float cut;
 };
 std::vector<Caster> casters;
+std::vector<uint32_t> caster_order;
+SDL_GPUBuffer* caster_views = nullptr; // where each caster stands, one instance of the shadow pass
+SDL_GPUBuffer* caster_draws = nullptr;
+SDL_GPUTransferBuffer* caster_upload = nullptr;
+uint32_t caster_views_capacity = 0, caster_draws_capacity = 0, caster_upload_capacity = 0;
 // The level's solid geometry (see occluders.h), and what of it the picture leaves out: rooms behind portals the camera cannot
 // see through still keep the sun and the sky out of those it can.
 std::vector<Gpu_occluder> level_geometry;
@@ -1400,16 +1407,24 @@ SDL_GPUGraphicsPipeline* shadow_pipeline(bool masked)
     SDL_GPUGraphicsPipeline*& pipeline = shadow_depth[masked];
     if (pipeline)
         return pipeline;
-    const SDL_GPUVertexBufferDescription buffer = {0, sizeof(Gpu_vertex), SDL_GPU_VERTEXINPUTRATE_VERTEX, 0};
+    const SDL_GPUVertexBufferDescription streams[] =
+    {
+        {0, sizeof(Gpu_vertex), SDL_GPU_VERTEXINPUTRATE_VERTEX, 0},
+        {1, 16 * sizeof(float), SDL_GPU_VERTEXINPUTRATE_INSTANCE, 0},
+    };
     const SDL_GPUVertexAttribute attributes[] =
     {
         {0, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4, offsetof(Gpu_vertex, position)},
         {4, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3, offsetof(Gpu_vertex, uv[0])},
+        {8, 1, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4, 0},
+        {9, 1, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4, 16},
+        {10, 1, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4, 32},
+        {11, 1, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4, 48},
     };
     SDL_GPUGraphicsPipelineCreateInfo info = {};
     info.vertex_shader = shadow_vertex;
     info.fragment_shader = masked ? shadow_fragment : shadow_opaque;
-    info.vertex_input_state = {&buffer, 1, attributes, (Uint32)std::size(attributes)};
+    info.vertex_input_state = {streams, (Uint32)std::size(streams), attributes, (Uint32)std::size(attributes)};
     info.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
     // Camera winding would drop thin walls, leaves and the far side of vehicles.
     info.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
@@ -1428,27 +1443,49 @@ SDL_GPUGraphicsPipeline* shadow_pipeline(bool masked)
 // Project the current (already skinned) model bounds onto each light-space axis.
 // Test only the sides of the tile, never camera depth or the viewer's frustum.
 // Compute-generated vertices can extend beyond the original mesh.
-bool outside_shadow_tile(const float* view, const float* minimum, const float* maximum, const float* map)
+// Every light-space axis is a row of dot products with the centre and the half extents of the bounds.
+uint32_t shadow_tiles(const float* view, const float* minimum, const float* maximum, const Shadow_settings& shadow)
 {
-    for (int axis = 0; axis < 2; ++axis)
+    // Include the widest filter footprint at the smaller local tile resolution.
+    constexpr float margin = 16.0f * 4 / shadow_size;
+    const __m128 rows[4] = {_mm_loadu_ps(view), _mm_loadu_ps(view + 4), _mm_loadu_ps(view + 8), _mm_loadu_ps(view + 12)};
+    const __m128 half = _mm_set1_ps(0.5f), sign = _mm_set1_ps(-0.0f);
+    // The box in the view: its centre and its three half edges.
+    __m128 centre = rows[3], edges[3];
+    for (int i = 0; i < 3; ++i)
     {
-        const float* m = map + axis;
-        float low = m[12] + view[12] * m[0] + view[13] * m[4] + view[14] * m[8];
-        float high = low;
-        for (int i = 0; i < 3; ++i)
-        {
-            const float* row = view + 4 * i;
-            const float scale = row[0] * m[0] + row[1] * m[4] + row[2] * m[8];
-            const float a = scale * minimum[i], b = scale * maximum[i];
-            low += std::min(a, b);
-            high += std::max(a, b);
-        }
-        // Include the widest filter footprint at the smaller local tile resolution.
-        constexpr float margin = 16.0f * 4 / shadow_size;
-        if (low > 1 + margin || high < -1 - margin)
-            return true;
+        centre = _mm_add_ps(centre, _mm_mul_ps(rows[i], _mm_mul_ps(half, _mm_set1_ps(minimum[i] + maximum[i]))));
+        edges[i] = _mm_mul_ps(rows[i], _mm_mul_ps(half, _mm_set1_ps(maximum[i] - minimum[i])));
     }
-    return false;
+    uint32_t tiles = 0;
+    for (uint32_t map = 0; map < shadow_cascades; ++map)
+    {
+        const float* m = shadow.maps[map];
+        const __m128 into[4] = {_mm_loadu_ps(m), _mm_loadu_ps(m + 4), _mm_loadu_ps(m + 8), _mm_loadu_ps(m + 12)};
+        auto turn = [&](__m128 v)
+        {
+            return _mm_add_ps(_mm_add_ps(_mm_mul_ps(_mm_shuffle_ps(v, v, 0x00), into[0]), _mm_mul_ps(_mm_shuffle_ps(v, v, 0x55), into[1])), _mm_mul_ps(_mm_shuffle_ps(v, v, 0xaa), into[2]));
+        };
+        const __m128 middle = _mm_add_ps(turn(centre), into[3]);
+        __m128 reach = _mm_andnot_ps(sign, turn(edges[0]));
+        reach = _mm_add_ps(reach, _mm_andnot_ps(sign, turn(edges[1])));
+        reach = _mm_add_ps(reach, _mm_andnot_ps(sign, turn(edges[2])));
+        const __m128 off = _mm_andnot_ps(sign, middle);
+        // Outside when its nearest side is past the edge of the tile, across or up.
+        if (_mm_movemask_ps(_mm_cmpgt_ps(_mm_sub_ps(off, reach), _mm_set1_ps(1 + margin))) & 3)
+            continue;
+        tiles |= 1u << map;
+        if (map + 1 == shadow_cascades)
+            break;
+        // A surface looks into the first map that holds it, and only blends into the next one from 0.85 of the way to its edge
+        // (shadow.hlsli). What casts well inside of that is never looked up in the larger maps. Leave room for the filter there.
+        const float inner = 0.84f - 36.0f * 2 / shadow_size * shadow.texels[map + 1] / shadow.texels[map];
+        const __m128 farthest = _mm_add_ps(off, reach);
+        const __m128 depth_low = _mm_sub_ps(middle, reach), depth_high = _mm_add_ps(middle, reach);
+        if (!(_mm_movemask_ps(_mm_cmpge_ps(farthest, _mm_set1_ps(inner))) & 3) && (_mm_movemask_ps(_mm_cmpgt_ps(depth_low, _mm_setzero_ps())) & 4) && (_mm_movemask_ps(_mm_cmplt_ps(depth_high, _mm_set1_ps(1))) & 4))
+            break;
+    }
+    return tiles;
 }
 
 // Bind one pair of buffers per contiguous set of draws from the same pack.
@@ -1578,10 +1615,7 @@ void add_hidden_casters(const Deferred& deferred)
     for (const Hidden_caster& hidden : hidden_casters)
     {
         const Gpu_mesh& mesh = *hidden.mesh;
-        uint32_t tiles = 0;
-        for (uint32_t map = 0; map < shadow_cascades; ++map)
-            if (!outside_shadow_tile(hidden.view, mesh.low, mesh.high, deferred.shadow.maps[map]))
-                tiles |= 1u << map;
+        uint32_t tiles = shadow_tiles(hidden.view, mesh.low, mesh.high, deferred.shadow);
         if (!tiles)
             continue;
         float diagonal = 0;
@@ -1673,7 +1707,6 @@ void run_shadows(SDL_GPUCommandBuffer*& buffer, const Deferred& deferred)
     SDL_GPURenderPass* pass = nullptr;
     SDL_GPUGraphicsPipeline* bound = nullptr;
     const Gpu_mesh_buffers* geometry = nullptr;
-    const float* previous_view = nullptr;
     const Caster* previous_mask = nullptr;
     auto start = [&](uint32_t map, bool local)
     {
@@ -1685,8 +1718,8 @@ void run_shadows(SDL_GPUCommandBuffer*& buffer, const Deferred& deferred)
             if (!pass)
                 failed("starting the shadow pass");
             depth.load_op = SDL_GPU_LOADOP_LOAD;
-            const SDL_GPUBufferBinding vertices = {vertex_buffer, 0}, indices = {index_buffer, 0};
-            SDL_BindGPUVertexBuffers(pass, 0, &vertices, 1);
+            const SDL_GPUBufferBinding streams[] = {{vertex_buffer, 0}, {caster_views, 0}}, indices = {index_buffer, 0};
+            SDL_BindGPUVertexBuffers(pass, 0, streams, 2);
             SDL_BindGPUIndexBuffer(pass, &indices, SDL_GPU_INDEXELEMENTSIZE_32BIT);
             bound = nullptr;
             geometry = nullptr;
@@ -1699,7 +1732,7 @@ void run_shadows(SDL_GPUCommandBuffer*& buffer, const Deferred& deferred)
         const SDL_Rect inside = {left, top, side, side};
         SDL_SetGPUViewport(pass, &viewport);
         SDL_SetGPUScissor(pass, &inside);
-        previous_view = nullptr;
+        SDL_PushGPUVertexUniformData(buffer, 0, deferred.shadow.maps[map], 16 * sizeof(float));
     };
     // A full tile and its smaller local tile use exactly the same
     // projection. Classify each draw once and share the bounds test.
@@ -1725,10 +1758,7 @@ void run_shadows(SDL_GPUCommandBuffer*& buffer, const Deferred& deferred)
         if (leaves && std::equal(view, view + 16, of_camera))
             continue;
         const bool test = command.bounded && !command.generated && !view[3] && !view[7] && !view[11] && view[15] == 1;
-        uint32_t tiles = 0;
-        for (uint32_t map = 0; map < shadow_cascades; ++map)
-            if (!test || !outside_shadow_tile(view, command.low, command.high, deferred.shadow.maps[map]))
-                tiles |= 1u << map;
+        uint32_t tiles = test ? shadow_tiles(view, command.low, command.high, deferred.shadow) : (1u << shadow_cascades) - 1;
         if (!tiles)
             continue;
         if (solid && !command.generated && command.compact) // by size alone, as for those that the picture does not hold
@@ -1742,15 +1772,70 @@ void run_shadows(SDL_GPUCommandBuffer*& buffer, const Deferred& deferred)
         }
     }
     add_hidden_casters(deferred);
+    // Depth alone does not mind the order. Put together what shares its geometry and texture, so that the processor
+    // hands over a list for each group and tile in place of thousands of draws.
+    auto group = [](const Caster& caster) { return std::tuple(caster.source.texture, caster.source.sampler, caster.cut, caster.buffers); };
+    std::vector<uint32_t>& order = caster_order;
+    order.resize(casters.size());
+    std::iota(order.begin(), order.end(), 0u);
+    std::stable_sort(order.begin(), order.end(), [&](uint32_t a, uint32_t b) { return group(casters[a]) < group(casters[b]); });
+    struct Run
+    {
+        const Caster* caster;
+        uint32_t tile, first, count;
+    };
+    static std::vector<Run> runs;
+    static std::vector<SDL_GPUIndexedIndirectDrawCommand> draws;
+    runs.clear();
+    draws.clear();
     for (uint32_t tile = 0; tile < shadow_cascades * 2; ++tile)
+    {
+        for (const uint32_t index : order)
+        {
+            const Caster& caster = casters[index];
+            if (!(caster.tiles & (1u << tile)))
+                continue;
+            if (runs.empty() || runs.back().tile != tile || group(*runs.back().caster) != group(caster))
+                runs.push_back({&caster, tile, (uint32_t)draws.size(), 0});
+            draws.push_back({caster.index_count, 1, caster.first_index, (Sint32)caster.first_vertex, index});
+            ++runs.back().count;
+        }
+    }
+    const uint32_t view_bytes = (uint32_t)(casters.size() * 16 * sizeof(float)), draw_bytes = (uint32_t)(draws.size() * sizeof(draws[0]));
+    if (!draws.empty())
+    {
+        grow(caster_views, caster_views_capacity, view_bytes, SDL_GPU_BUFFERUSAGE_VERTEX);
+        grow(caster_draws, caster_draws_capacity, draw_bytes, SDL_GPU_BUFFERUSAGE_INDIRECT);
+        if (!caster_upload || caster_upload_capacity < view_bytes + draw_bytes)
+        {
+            if (caster_upload)
+                SDL_ReleaseGPUTransferBuffer(device, caster_upload);
+            caster_upload_capacity = std::max(caster_upload_capacity * 2, std::max(view_bytes + draw_bytes, 1u << 20));
+            const SDL_GPUTransferBufferCreateInfo info = {SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, caster_upload_capacity, 0};
+            caster_upload = SDL_CreateGPUTransferBuffer(device, &info);
+        }
+        uint8_t* bytes = caster_upload ? static_cast<uint8_t*>(SDL_MapGPUTransferBuffer(device, caster_upload, true)) : nullptr;
+        if (!bytes)
+            failed("creating an upload buffer");
+        for (size_t i = 0; i < casters.size(); ++i)
+            std::memcpy(bytes + i * 16 * sizeof(float), casters[i].view, 16 * sizeof(float));
+        std::memcpy(bytes + view_bytes, draws.data(), draw_bytes);
+        SDL_UnmapGPUTransferBuffer(device, caster_upload);
+        SDL_GPUCopyPass* copy = SDL_BeginGPUCopyPass(buffer);
+        const SDL_GPUTransferBufferLocation from[] = {{caster_upload, 0}, {caster_upload, view_bytes}};
+        const SDL_GPUBufferRegion to[] = {{caster_views, 0, view_bytes}, {caster_draws, 0, draw_bytes}};
+        for (int i = 0; i < 2; ++i)
+            SDL_UploadToGPUBuffer(copy, &from[i], &to[i], true);
+        SDL_EndGPUCopyPass(copy);
+    }
+    for (uint32_t tile = 0, at = 0; tile < shadow_cascades * 2; ++tile)
     {
         const bool local = tile >= shadow_cascades;
         const uint32_t map = tile % shadow_cascades;
         start(map, local);
-        for (const Caster& caster : casters)
+        for (; at < runs.size() && runs[at].tile == tile; ++at)
         {
-            if (!(caster.tiles & (1u << tile)))
-                continue;
+            const Caster& caster = *runs[at].caster;
             const bool masked = caster.source.texture != nullptr;
             const bool bind_mask = masked && (!previous_mask ||
                 previous_mask->source.texture != caster.source.texture ||
@@ -1768,7 +1853,6 @@ void run_shadows(SDL_GPUCommandBuffer*& buffer, const Deferred& deferred)
             {
                 SDL_BindGPUGraphicsPipeline(pass, pipeline);
                 bound = pipeline;
-                previous_view = nullptr;
             }
             if (bind_mask)
             {
@@ -1781,15 +1865,7 @@ void run_shadows(SDL_GPUCommandBuffer*& buffer, const Deferred& deferred)
                 SDL_PushGPUFragmentUniformData(buffer, 0, cut, sizeof(cut));
             }
             previous_mask = masked ? &caster : nullptr;
-            if (!previous_view || std::memcmp(previous_view, caster.view, 16 * sizeof(float)))
-            {
-                float matrices[32];
-                std::copy_n(caster.view, 16, matrices);
-                std::copy_n(deferred.shadow.maps[map], 16, matrices + 16);
-                SDL_PushGPUVertexUniformData(buffer, 0, matrices, sizeof(matrices));
-                previous_view = caster.view;
-            }
-            SDL_DrawGPUIndexedPrimitives(pass, caster.index_count, 1, caster.first_index, (Sint32)caster.first_vertex, 0);
+            SDL_DrawGPUIndexedPrimitivesIndirect(pass, caster_draws, runs[at].first * (uint32_t)sizeof(draws[0]), runs[at].count);
         }
     }
     SDL_EndGPURenderPass(pass);

@@ -2760,133 +2760,174 @@ static void expand_points(Cpu& c, uint32_t count)
     c.wr32(sp + 0x98, dst);
 }
 
-// Process eight points as two four-record lanes. The clip planes
-// still use double precision and each guest float store is preserved.
+// Eight points at a time. The interpolation repeats every rounded step of the game, less the ones whose operands make them
+// exact no-ops: most volumes are upright boxes. A plane is tested in single precision with a bound on its error, and in the
+// game's double precision when a point is closer to it than that.
 __declspec(noinline) static void expand_points_avx(Cpu& c, uint32_t count)
 {
     const uint32_t sp = c.r[4], box = c.r[6], mask = c.rd32(sp + 0x110);
     const uint32_t planes = c.rd32(sp + 0xfc), first = c.rd32(sp + 0x100);
-    const __m256d threshold = _mm256_set1_pd(c.rdf32(0x100422c8));
-    // Planes are constant until the next volume or stream flush. Widen
-    // once and broadcast the coefficients without changing the dot order.
-    double coefficients[8][4];
+    const float threshold = c.rdf32(0x100422c8);
     if (planes > 8)
         return expand_points<double>(c, count);
+    // Four edges of the volume: where each starts and how far it goes.
+    float base[3][4], delta[3][4];
+    bool level[3], same_low[3], same_high[3];
+    float lo[3], hi[3];
+    for (unsigned axis = 0; axis < 3; ++axis)
+    {
+        lo[axis] = hi[axis] = c.rdf32(box + 16 + axis * 4);
+        for (unsigned corner = 0; corner < 4; ++corner)
+        {
+            const uint32_t p = box + 16 + corner * 12 + axis * 4;
+            const float a = base[axis][corner] = c.rdf32(p), b = a + (delta[axis][corner] = c.rdf32(p + 48));
+            lo[axis] = std::min(lo[axis], std::min(a, b));
+            hi[axis] = std::max(hi[axis], std::max(a, b));
+        }
+        lo[axis] -= 1.0f;
+        hi[axis] += 1.0f;
+        auto same = [&](int i, int j) { return base[axis][i] == base[axis][j] && delta[axis][i] == delta[axis][j]; };
+        same_low[axis] = same(0, 1);
+        same_high[axis] = same(2, 3);
+        level[axis] = same(0, 2) && same(1, 3);
+    }
+    // Leave out the planes that the whole volume is inside of. Points outside of the unit cube go back to every plane.
+    struct Plane
+    {
+        double exact[4];
+        __m256 n[4], outside, inside;
+    } tested[8];
+    uint32_t active = 0;
+    bool gone = false;
     for (uint32_t k = 0; k < planes; ++k)
     {
-        __m128 plane;
-        std::memcpy(&plane, c.host(first + 16 * k), sizeof(plane));
-        _mm256_storeu_pd(coefficients[k], _mm256_cvtps_pd(plane));
-    }
-    // Most snow volumes lie entirely inside the active planes. Estimate
-    // an enclosing box from their eight corners, then verify the actual
-    // interpolated positions against it. Irregular volumes, rounding and
-    // extrapolated coordinates can only send a batch back to exact tests.
-    float lo[3], hi[3];
-    bool enclosed = count >= 128 && planes != 0;
-    if (enclosed)
-    {
+        float p[4];
+        std::memcpy(p, c.host(first + 16 * k), sizeof(p));
+        double low = p[3], high = p[3], size = std::abs((double)p[3]) + std::abs((double)threshold);
         for (unsigned axis = 0; axis < 3; ++axis)
         {
-            lo[axis] = hi[axis] = c.rdf32(box + 16 + axis * 4);
-            for (unsigned corner = 0; corner < 4; ++corner)
-            {
-                uint32_t p = box + 16 + corner * 12 + axis * 4;
-                const float a = c.rdf32(p), b = a + c.rdf32(p + 48);
-                lo[axis] = std::min(lo[axis], std::min(a, b));
-                hi[axis] = std::max(hi[axis], std::max(a, b));
-            }
-            lo[axis] -= 1.0f;
-            hi[axis] += 1.0f;
+            const double a = (double)p[axis] * lo[axis], b = (double)p[axis] * hi[axis];
+            low += std::min(a, b);
+            high += std::max(a, b);
+            size += std::max(std::abs(a), std::abs(b));
         }
-        for (unsigned k = 0; k < planes; ++k)
+        if (high <= threshold)
+            continue;
+        // Five rounded steps in single precision, each within 2^-24 of the largest sum. Allow more than twice that.
+        const float error = float(size * 1e-6);
+        gone |= low > threshold;
+        Plane& plane = tested[active++];
+        for (int i = 0; i < 4; ++i)
         {
-            // Maximize the dot product over this box. Same order and
-            // precision as below, including each rounded addition.
-            const double* p = coefficients[k];
-            auto term = [&](unsigned axis)
-            {
-                return p[axis] * (p[axis] < 0 ? lo[axis] : hi[axis]);
-            };
-            double limit = term(1) + (term(0) + term(2)) + p[3];
-            enclosed &= limit <= c.rdf32(0x100422c8);
+            plane.exact[i] = p[i];
+            plane.n[i] = _mm256_set1_ps(p[i]);
+        }
+        plane.outside = _mm256_set1_ps(threshold + error);
+        plane.inside = _mm256_set1_ps(threshold - error);
+    }
+    __m256 wide_base[3][4], wide_delta[3][4];
+    for (int axis = 0; axis < 3; ++axis)
+    {
+        for (int i = 0; i < 4; ++i)
+        {
+            wide_base[axis][i] = _mm256_set1_ps(base[axis][i]);
+            wide_delta[axis][i] = _mm256_set1_ps(delta[axis][i]);
         }
     }
-    uint32_t filled = c.rd32(sp + 0x68), dst = c.r[7], src = c.r[5];
-    const uint32_t wide = count & ~7u;
-    for (uint32_t i = 0; i < wide; i += 8, src += 256)
+    const __m256 one = _mm256_set1_ps(1), zero = _mm256_setzero_ps();
+    const __m128i hidden = _mm_set1_epi32(~mask);
+    const __m256d exact_threshold = _mm256_set1_pd(threshold);
+    const uint32_t filled = c.rd32(sp + 0x68), dst = c.r[7], src = c.r[5], wide = count & ~7u;
+    const uint8_t* from = c.host(src);
+    uint8_t* const begin = c.host(dst);
+    uint8_t* to = begin;
+    for (uint32_t i = 0; i < wide; i += 8, from += 256)
     {
         // Each 128-bit lane holds a group of four consecutive records.
         auto pair = [&](uint32_t offset)
         {
-            __m128 lo, hi;
-            std::memcpy(&lo, c.host(src + offset), 16);
-            std::memcpy(&hi, c.host(src + offset + 128), 16);
-            return _mm256_set_m128(hi, lo);
+            return _mm256_insertf128_ps(_mm256_castps128_ps256(_mm_loadu_ps((const float*)(from + offset))), _mm_loadu_ps((const float*)(from + offset + 128)), 1);
         };
         const __m256 p0 = pair(0), p1 = pair(32), p2 = pair(64), p3 = pair(96);
         const __m256 xy0 = _mm256_unpacklo_ps(p0, p1), xy1 = _mm256_unpacklo_ps(p2, p3);
         const __m256 zs0 = _mm256_unpackhi_ps(p0, p1), zs1 = _mm256_unpackhi_ps(p2, p3);
         const __m256 x = _mm256_shuffle_ps(xy0, xy1, 0x44), y = _mm256_shuffle_ps(xy0, xy1, 0xee);
         const __m256 z = _mm256_shuffle_ps(zs0, zs1, 0x44), size = _mm256_shuffle_ps(zs0, zs1, 0xee);
-        auto interpolate = [&](uint32_t p)
+        const __m256 lowest = _mm256_min_ps(_mm256_min_ps(x, y), z), highest = _mm256_max_ps(_mm256_max_ps(x, y), z);
+        const bool unit = _mm256_movemask_ps(_mm256_and_ps(_mm256_cmp_ps(lowest, zero, _CMP_GE_OQ), _mm256_cmp_ps(highest, one, _CMP_LE_OQ))) == 255;
+        if (unit && gone)
+            continue;
+        auto interpolate = [&](int axis)
         {
-            auto line = [&](uint32_t offset)
+            auto line = [&](int corner)
             {
-                return _mm256_add_ps(_mm256_mul_ps(x, _mm256_set1_ps(c.rdf32(p + offset + 48))), _mm256_set1_ps(c.rdf32(p + offset)));
+                return _mm256_add_ps(_mm256_mul_ps(x, wide_delta[axis][corner]), wide_base[axis][corner]);
             };
-            const __m256 a = line(0), b = line(12), d = line(24), e = line(36);
-            const __m256 low = _mm256_add_ps(a, _mm256_mul_ps(z, _mm256_sub_ps(b, a)));
-            const __m256 high = _mm256_add_ps(d, _mm256_mul_ps(z, _mm256_sub_ps(e, d)));
+            const __m256 a = line(0);
+            const __m256 low = same_low[axis] ? a : _mm256_add_ps(a, _mm256_mul_ps(z, _mm256_sub_ps(line(1), a)));
+            if (level[axis])
+                return low;
+            const __m256 d = line(2);
+            const __m256 high = same_high[axis] ? d : _mm256_add_ps(d, _mm256_mul_ps(z, _mm256_sub_ps(line(3), d)));
             return _mm256_add_ps(_mm256_mul_ps(y, _mm256_sub_ps(high, low)), low);
         };
-        const __m256 px = interpolate(box + 16), py = interpolate(box + 20), pz = interpolate(box + 24);
-        if (enclosed)
+        const __m256 px = interpolate(0), py = interpolate(1), pz = interpolate(2);
+        int outside = 0;
+        bool exact = !unit;
+        for (uint32_t k = 0; k < active && !exact; ++k)
         {
-            auto inside = [&](const __m256& v, unsigned axis)
-            {
-                const __m256 a = _mm256_cmp_ps(v, _mm256_set1_ps(lo[axis]), _CMP_GE_OQ);
-                const __m256 b = _mm256_cmp_ps(v, _mm256_set1_ps(hi[axis]), _CMP_LE_OQ);
-                return _mm256_and_ps(a, b);
-            };
-            const __m256 xy = _mm256_and_ps(inside(px, 0), inside(py, 1));
-            if (_mm256_movemask_ps(_mm256_and_ps(xy, inside(pz, 2))) == 255)
-            {
-                __m128 low[4] = {_mm256_castps256_ps128(px), _mm256_castps256_ps128(py),
-                                 _mm256_castps256_ps128(pz), _mm256_castps256_ps128(size)};
-                __m128 high[4] = {_mm256_extractf128_ps(px, 1), _mm256_extractf128_ps(py, 1),
-                                  _mm256_extractf128_ps(pz, 1), _mm256_extractf128_ps(size, 1)};
-                store_points(c, low, 0, src, dst, filled, mask, 4);
-                store_points(c, high, 0, src + 128, dst, filled, mask, 4);
-                continue;
-            }
+            const Plane& p = tested[k];
+            const __m256 dot = _mm256_add_ps(_mm256_add_ps(_mm256_mul_ps(py, p.n[1]), _mm256_add_ps(_mm256_mul_ps(px, p.n[0]), _mm256_mul_ps(pz, p.n[2]))), p.n[3]);
+            const int out = _mm256_movemask_ps(_mm256_cmp_ps(dot, p.outside, _CMP_GT_OQ));
+            exact = (out | _mm256_movemask_ps(_mm256_cmp_ps(dot, p.inside, _CMP_LT_OQ))) != 255;
+            outside |= out;
         }
-        for (uint32_t half = 0; half < 2; ++half)
+        if (exact)
         {
-            auto select = [&](const __m256& v)
-            {
-                return half ? _mm256_extractf128_ps(v, 1) : _mm256_castps256_ps128(v);
-            };
-            __m128 point[4] = {select(px), select(py), select(pz), select(size)};
-            const __m256d dx = _mm256_cvtps_pd(point[0]), dy = _mm256_cvtps_pd(point[1]), dz = _mm256_cvtps_pd(point[2]);
-            int outside = 0;
+            outside = 0;
             for (uint32_t k = 0; k < planes; ++k)
             {
-                const double* p = coefficients[k];
-                const __m256d nx = _mm256_broadcast_sd(p), ny = _mm256_broadcast_sd(p + 1);
-                const __m256d nz = _mm256_broadcast_sd(p + 2), w = _mm256_broadcast_sd(p + 3);
-                const __m256d xz = _mm256_add_pd(_mm256_mul_pd(dx, nx), _mm256_mul_pd(dz, nz));
-                const __m256d dot = _mm256_add_pd(_mm256_add_pd(_mm256_mul_pd(dy, ny), xz), w);
-                outside |= _mm256_movemask_pd(_mm256_cmp_pd(dot, threshold, _CMP_GT_OQ));
+                float p[4];
+                std::memcpy(p, c.host(first + 16 * k), sizeof(p));
+                auto reject = [&](__m128 a, __m128 b, __m128 d)
+                {
+                    const __m256d xz = _mm256_add_pd(_mm256_mul_pd(_mm256_cvtps_pd(a), _mm256_set1_pd(p[0])), _mm256_mul_pd(_mm256_cvtps_pd(d), _mm256_set1_pd(p[2])));
+                    const __m256d dot = _mm256_add_pd(_mm256_add_pd(_mm256_mul_pd(_mm256_cvtps_pd(b), _mm256_set1_pd(p[1])), xz), _mm256_set1_pd(p[3]));
+                    return _mm256_movemask_pd(_mm256_cmp_pd(dot, exact_threshold, _CMP_GT_OQ));
+                };
+                outside |= reject(_mm256_castps256_ps128(px), _mm256_castps256_ps128(py), _mm256_castps256_ps128(pz));
+                outside |= reject(_mm256_extractf128_ps(px, 1), _mm256_extractf128_ps(py, 1), _mm256_extractf128_ps(pz, 1)) << 4;
             }
-            store_points(c, point, outside, src + half * 128, dst, filled, mask, 4);
         }
+        // Write every point where the next one belongs, and move on only past those that stay.
+        const __m256 a = _mm256_unpacklo_ps(px, py), b = _mm256_unpackhi_ps(px, py);
+        const __m256 d = _mm256_unpacklo_ps(pz, size), e = _mm256_unpackhi_ps(pz, size);
+        const __m256 rows[4] = {_mm256_shuffle_ps(a, d, 0x44), _mm256_shuffle_ps(a, d, 0xee), _mm256_shuffle_ps(b, e, 0x44), _mm256_shuffle_ps(b, e, 0xee)};
+        auto store = [&](int half, auto row)
+        {
+            __m128i rest[4];
+            for (int j = 0; j < 4; ++j)
+                rest[j] = _mm_loadu_si128((const __m128i*)(from + half * 128 + j * 32 + 16));
+            const __m128i flags = _mm_unpacklo_epi64(_mm_unpackhi_epi32(rest[0], rest[1]), _mm_unpackhi_epi32(rest[2], rest[3]));
+            const int kept = _mm_movemask_ps(_mm_castsi128_ps(_mm_cmpeq_epi32(_mm_and_si128(flags, hidden), _mm_setzero_si128()))) & ~(outside >> (half * 4));
+            for (int j = 0; j < 4; ++j)
+            {
+                _mm_storeu_ps((float*)to, row(j));
+                _mm_storel_epi64((__m128i*)(to + 16), rest[j]);
+                to += 24 * ((kept >> j) & 1);
+            }
+        };
+        store(0, [&](int j) { return _mm256_castps256_ps128(rows[j]); });
+        store(1, [&](int j) { return _mm256_extractf128_ps(rows[j], 1); });
     }
-    c.r[5] = src;
-    c.r[7] = dst;
+    const uint32_t bytes = uint32_t(to - begin);
+    if (bytes)
+        c.cf = 1;
+    c.r[5] = src + wide * 32;
+    c.r[7] = dst + bytes;
     c.wr32(sp + 0xf8, c.rd32(sp + 0xf8) - wide);
-    c.wr32(sp + 0x68, filled);
-    c.wr32(sp + 0x98, dst);
+    c.wr32(sp + 0x68, filled + bytes / 24);
+    c.wr32(sp + 0x98, dst + bytes);
     if (count != wide)
         expand_points<double>(c, count - wide);
 }
