@@ -7,10 +7,9 @@ float rt_trace_occluder(float3 origin, float3 direction, float near_t, float far
     return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT ? q.CommittedRayT() : -1;
 }
 
-// A point inside a glowing shade represents the power of that fixture.
-// A ray can end on its emitting surface. Use the closest hit so a wall,
-// the metal rim or a different fixture in front still blocks the light.
-float lamp_radius(float3 origin, float3 direction, float distance)
+// A local shadow ray can end on the diffuser or its thin frame.
+// Only the closest hit counts, so objects in front still cast shadows.
+float lamp_radius(float3 origin, float3 direction, float distance, Triangle lamp)
 {
     RayDesc ray = {origin, 0.005f, direction, distance};
     RayQuery<RAY_FLAG_FORCE_OPAQUE> q;
@@ -19,7 +18,17 @@ float lamp_radius(float3 origin, float3 direction, float distance)
     if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT)
         return 0;
     float radius = distance - q.CommittedRayT();
-    return radius < 0.8f && triangles[q.CommittedPrimitiveIndex()].emission ? radius : -1;
+    Triangle hit = triangles[q.CommittedPrimitiveIndex()];
+    if (lamp.c.z == 0)
+        return radius < 0.8f && hit.emission ? radius : -1;
+    if (((hit.properties >> 8) & 65535u) != uint(lamp.c.z))
+        return -1;
+    // Matched lamps already include the diffuser radius in their falloff.
+    // Allow 2 cm for wire rings just outside the fabric. The base beyond
+    // the shade remains opaque even when it shares the same mesh.
+    uint3 bounds = uint3(lamp.colour, lamp.properties, lamp.emission);
+    float3 offset = -radius * direction;
+    return all(offset >= f16tof32(bounds & 65535u) - 0.02f) && all(offset <= f16tof32(bounds >> 16) + 0.02f) ? 0 : -1;
 }
 
 // Point lights recovered from RenderD3D. Follow their inner and outer radii
@@ -38,7 +47,7 @@ float3 lamp_light(float3 position, float3 normal, bool bounce = false)
         float3 bias = normal * 0.01f;
         float3 to_lamp = delta - bias;
         float length_to_lamp = length(to_lamp);
-        float radius = lamp_radius(position + bias, to_lamp / length_to_lamp, length_to_lamp);
+        float radius = lamp_radius(position + bias, to_lamp / length_to_lamp, length_to_lamp, lamp);
         if (radius < 0)
             continue;
         // Measure the full-strength region from the emitting glass, keeping

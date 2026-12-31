@@ -127,6 +127,7 @@ struct Gpu_draw
     uint32_t stencil_reference = 0;
     uint32_t source_vertices = 0; // of the game's own mesh, whatever is drawn in its place
     uint32_t emission = 0;
+    uint32_t fixture = 0; // includes non-emitting fittings on a lit lamp
     float source_first[3] = {};
     Gpu_vertex_uniforms vertex;
     Gpu_fragment_uniforms fragment;

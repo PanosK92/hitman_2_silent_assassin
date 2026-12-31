@@ -61,6 +61,7 @@
 #include <array>
 #include <atomic>
 #include <charconv>
+#include <cfloat>
 #include <cmath>
 #include <condition_variable>
 #include <cstring>
@@ -354,13 +355,14 @@ Shape shape_of(uint32_t vertices, const float* first)
     return shape;
 }
 std::unordered_map<Shape, Cut, Shape_hash> cuts;
-std::unordered_multimap<Shape, const Gpu_occluder*, Shape_hash> emitters;
+std::unordered_multimap<Shape, const Gpu_occluder*, Shape_hash> fixture_parts;
+std::vector<Lamp_fixture> fixtures;
 uint32_t cuts_unknown = 0;
 struct Hidden_caster
 {
     const Gpu_mesh* mesh;
     const Cut* cut;
-    uint32_t emission;
+    uint32_t emission, object;
     float view[16];
 };
 std::vector<Hidden_caster> hidden_casters;
@@ -805,6 +807,13 @@ struct Trace_draw
 };
 std::vector<Trace_draw> trace_draws;
 std::future<void> tracing;
+
+// Roughness and metalness use the outside bytes. The middle two identify
+// the fixture for a local shadow ray, independent of the material's tint.
+uint32_t trace_properties(uint32_t material, uint32_t object)
+{
+    return (material & 0xff0000ffu) | (object <= 0xffff ? object << 8 : 0);
+}
 
 void expand_triangles()
 {
@@ -1611,7 +1620,7 @@ void find_hidden_casters(const Deferred& deferred)
                     continue;
                 cut = &known->second;
             }
-            hidden_casters.push_back({part.mesh, cut, part.emission});
+            hidden_casters.push_back({part.mesh, cut, part.emission, part.object});
             std::copy_n(view, 16, hidden_casters.back().view);
         }
     }
@@ -1673,7 +1682,7 @@ void trace_hidden_casters(const Deferred& deferred)
         trace.mesh = &mesh;
         std::copy_n(hidden.view, 16, trace.view);
         trace.colour = 0xff888888;
-        trace.properties = 204;
+        trace.properties = trace_properties(204, hidden.object);
         trace.emission = hidden.emission;
         trace.indices = (uint32_t)mesh.indices.size();
         trace.vertices = (uint32_t)mesh.positions.size();
@@ -2554,13 +2563,13 @@ bool physical(const Gpu_draw& draw, Surface_kind kind)
 
 // Draws arrive sorted by material. Match the instance as well as the shape:
 // a switched-off fixture can share its model with one that is on.
-uint32_t lamp_emission(const Gpu_draw& draw)
+void match_lamp(Gpu_draw& draw, bool prelit)
 {
-    if (!draw.source_vertices || emitters.empty())
-        return 0;
-    const auto [first, last] = emitters.equal_range(shape_of(draw.source_vertices, draw.source_first));
+    if (!draw.source_vertices || fixture_parts.empty())
+        return;
+    const auto [first, last] = fixture_parts.equal_range(shape_of(draw.source_vertices, draw.source_first));
     if (first == last)
-        return 0;
+        return;
     const Camera_view camera = camera_view();
     const float* view = draw.vertex.world_view + 12;
     for (auto it = first; it != last; ++it)
@@ -2573,9 +2582,13 @@ uint32_t lamp_emission(const Gpu_draw& draw)
         for (int axis = 0; axis < 3; ++axis)
             matches = matches && std::abs(dot3(delta, camera.axes[axis]) - view[axis]) < 1.0f;
         if (matches)
-            return part.emission;
+        {
+            draw.fixture = part.object;
+            if (prelit)
+                draw.emission = part.emission;
+            return;
+        }
     }
-    return 0;
 }
 
 // The number of the draw's surface in this picture's table, or -1 if that is full.
@@ -2632,7 +2645,7 @@ void route_surface(Command& command, Deferred& deferred, Gpu_texture* target, co
     whole_projection(draw, target, whole);
     const bool first = deferred.solids.empty(), same_view = first || std::memcmp(whole, deferred.projection, sizeof(whole)) == 0;
     if (in_world && same_view && state.blend && state.source == 5 && state.destination == 6)
-        draw.emission = lamp_emission(draw);
+        match_lamp(draw, true);
     if (in_world && same_view && state.blend && draw.stock_cypress && draw.fragment.colour[0][0] == 5)
         draw.fragment.scene[1] |= 512;
     if (deferred.done)
@@ -2664,8 +2677,8 @@ void route_surface(Command& command, Deferred& deferred, Gpu_texture* target, co
         return;
     }
     const Surface_kind kind = solid ? surface_kind(draw) : surface_shadow;
-    if (kind == surface_split)
-        draw.emission = lamp_emission(draw);
+    if (solid)
+        match_lamp(draw, kind == surface_split);
     const int index = solid ? surface_index(draw, kind, deferred.surfaces) : 0;
     if ((!solid && !shadow) || index < 0 || (first && !solid))
     {
@@ -4548,13 +4561,13 @@ static void submit(const Gpu_draw& draw, std::span<const Gpu_vertex> vertices, s
         trace.cached = cached;
         std::copy_n(draw.vertex.world_view, 16, trace.view);
         if (const auto* lamps = vertex_lamps(address, vertices.front(), trace.view, command.draw.deferred->camera))
-            trace.scene->add_lamps(*lamps);
+            trace.scene->add_lamps(*lamps, fixtures);
         const Gpu_texture* t = draw.textures[0];
         const Gpu_texture* values = t ? t->properties : nullptr;
         if (!values && t && t->material && t->material->format == Gpu_format::bgra8)
             values = t->material;
         trace.colour = t ? t->average : 0xff888888;
-        trace.properties = values ? values->average : 204;
+        trace.properties = trace_properties(values ? values->average : 204, command.draw.fixture);
         trace.emission = command.draw.emission;
         trace.vertex = uint32_t(first_vertex);
         trace.vertices = count;
@@ -4734,11 +4747,36 @@ bool gpu_shadow_light(float* direction)
 
 void gpu_set_occluders(std::span<const Gpu_occluder> level)
 {
-    emitters.clear();
+    fixture_parts.clear();
+    fixtures.clear();
     level_geometry.assign(level.begin(), level.end());
-    for (const auto& part : level_geometry)
-        if (part.emission)
-            emitters.emplace(shape_of(part.vertices, part.first), &part);
+    for (size_t first = 0, last; first < level.size(); first = last)
+    {
+        const uint32_t object = level[first].object;
+        bool lit = false;
+        for (last = first; last < level.size() && level[last].object == object; ++last)
+            lit |= level[last].emission != 0;
+        if (!lit)
+            continue;
+        Lamp_fixture fixture = {object, {FLT_MAX, FLT_MAX, FLT_MAX}, {-FLT_MAX, -FLT_MAX, -FLT_MAX}};
+        for (size_t i = first; i < last; ++i)
+        {
+            const auto& part = level_geometry[i];
+            fixture_parts.emplace(shape_of(part.vertices, part.first), &part);
+            if (!part.emission || !part.mesh)
+                continue;
+            for (const auto& p : part.mesh->positions)
+                for (int axis = 0; axis < 3; ++axis)
+                {
+                    const auto& m = part.world;
+                    const float v = m[3][axis] + p[0] * m[0][axis] + p[1] * m[1][axis] + p[2] * m[2][axis];
+                    fixture.low[axis] = std::min(fixture.low[axis], v);
+                    fixture.high[axis] = std::max(fixture.high[axis], v);
+                }
+        }
+        if (fixture.low[0] <= fixture.high[0] && object <= 0xffff)
+            fixtures.push_back(fixture);
+    }
     if (!level.empty())
         return;
     // The meshes are about to go.

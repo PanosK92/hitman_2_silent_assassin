@@ -1,6 +1,7 @@
 #include "aether.h"
 #include "terrain.h"
 #include <DirectXMath.h>
+#include <DirectXPackedVector.h>
 #include "camera.h"
 #include <windows.h>
 #include <d3d12.h>
@@ -95,7 +96,11 @@ struct Scene final : Aether
     }
 
     std::vector<Vertex> transformed, extra;
-    std::vector<Lamp> lamps;
+    struct Scene_lamp : Lamp
+    {
+        uint32_t fixture = 0, bounds[3] = {};
+    };
+    std::vector<Scene_lamp> lamps;
     Constants constants = {};
     uint32_t scene_level = 0, cursor = 0;
     bool disabled = false, staged = false;
@@ -279,7 +284,7 @@ struct Scene final : Aether
         }
     }
 
-    void add_lamps(const std::vector<Lamp>& sources) override
+    void add_lamps(const std::vector<Lamp>& sources, std::span<const Lamp_fixture> fixtures) override
     {
         for (const Lamp& lamp : sources)
         {
@@ -291,8 +296,38 @@ struct Scene final : Aether
                         return false;
                 return other.radius == lamp.radius;
             });
-            if (!known)
-                lamps.push_back(lamp);
+            if (known)
+                continue;
+            Scene_lamp& light = lamps.emplace_back(Scene_lamp{lamp});
+            // Glacier can put the point just above the shade. Match it to
+            // the nearest diffuser, never to a distant prop of the same model.
+            float best = 25.f * 25.f;
+            for (const auto& fixture : fixtures)
+            {
+                float distance2 = 0;
+                for (int i = 0; i < 3; ++i)
+                {
+                    const float p = lamp.centre[i];
+                    const float d = p - std::clamp(p, fixture.low[i], fixture.high[i]);
+                    distance2 += d * d;
+                }
+                if (distance2 >= best)
+                    continue;
+                best = distance2;
+                light.fixture = fixture.object;
+                float radius = 0.f;
+                for (int i = 0; i < 3; ++i)
+                {
+                    using DirectX::PackedVector::XMConvertFloatToHalf;
+                    radius = std::max(radius, (fixture.high[i] - fixture.low[i]) * 0.5f);
+                    const auto low = XMConvertFloatToHalf((fixture.low[i] - lamp.centre[i]) * 0.01f);
+                    const auto high = XMConvertFloatToHalf((fixture.high[i] - lamp.centre[i]) * 0.01f);
+                    light.bounds[i] = low | (uint32_t(high) << 16);
+                }
+                // A single falloff for the whole shade. A per-ray radius
+                // jumps at the silhouette and projects a bright outline.
+                light.inner = std::min(lamp.radius, lamp.inner + std::min(radius, 80.f));
+            }
         }
     }
 
@@ -489,16 +524,18 @@ struct Scene final : Aether
         // Append lamps after the BLAS vertex range. The structured view has
         // the same three float3 + uint fields for each 48-byte record.
         auto* output = reinterpret_cast<Vertex*>(data + 256 + bytes);
-        for (const Lamp& lamp : lamps)
+        for (const Scene_lamp& lamp : lamps)
         {
             Vertex record[3] = {};
             for (int i = 0; i < 3; ++i)
             {
                 record[0].xyz[i] = lamp.centre[i] * 0.01f;
                 record[1].xyz[i] = std::pow(std::max(0.f, lamp.colour[i]), 2.2f);
+                record[i].colour = lamp.bounds[i];
             }
             record[2].xyz[0] = lamp.inner * 0.01f;
             record[2].xyz[1] = lamp.radius * 0.01f;
+            record[2].xyz[2] = float(lamp.fixture);
             std::memcpy(output, record, sizeof(record));
             output += 3;
         }
