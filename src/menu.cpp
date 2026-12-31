@@ -5,6 +5,8 @@
 #include <array>
 #include <bit>
 #include <cmath>
+#include <optional>
+#include <SDL3/SDL.h>
 #include <string>
 #include <vector>
 
@@ -132,6 +134,88 @@ template<uint32_t open> uint32_t open_without_options(Cpu& c)
     return ret_stdcall(c, 0, 2);
 }
 
+// The credits place their text on whole lines of a 480 or 600 line screen, which is a visible jump at higher
+// resolutions. Both kinds keep their speed here and move by fractions of a line.
+constexpr uint32_t credits_update = 0x0054f790, credits_update_slot = 0x0065a45c;
+constexpr uint32_t end_credits_update = 0x0054fc30, end_credits_update_slot = 0x0065a51c;
+constexpr uint32_t scroll_to = 0x004c0090, scroll_to_slot = 0x0064f938;
+constexpr uint32_t scroll_position = 0xb8, scroll_apply = 0x334;
+
+// Set only while a credits update runs, for its own scroll area. Every other area keeps whole lines.
+struct Credits_position
+{
+    uint32_t area;
+    float line;
+};
+std::optional<Credits_position> credits_position;
+
+// Time since the credits opened, in the game's 1/1024 s. The game's clocks step in whole ticks and drop the rest of
+// every picture, so they run slow and unevenly at high frame rates. Add up the performance counter instead while the
+// game's clock runs. A stall counts as a tenth of a second at most.
+double credits_time(uint32_t opened, uint32_t ticks)
+{
+    static uint32_t last_opened = 0, last_ticks = 0;
+    static uint64_t last_time = 0;
+    static double elapsed = 0;
+    const uint64_t now = SDL_GetTicksNS();
+    if (!last_time || opened != last_opened)
+        elapsed = (int32_t)(ticks - opened);
+    else if (ticks != last_ticks)
+        elapsed += std::min<uint64_t>(now - last_time, SDL_NS_PER_SECOND / 10) * (1024.0 / SDL_NS_PER_SECOND);
+    last_opened = opened;
+    last_ticks = ticks;
+    last_time = now;
+    return elapsed;
+}
+
+// 0x54f790 counts the pictures of the first second. It then rolls at 120 lines a second, divided by the smallest whole
+// number that brings the count to 120 or less, or multiplied by the one that brings it to at least 30.
+uint32_t roll_credits(Cpu& c)
+{
+    const uint32_t self = c.r[1], ticks = c.rd32(c.rd32(application) + 0x28), opened = c.rd32(self + 0xa0);
+    if (c.rd32(self + 0xa9) && (int32_t)(ticks - opened) >= 0x400)
+    {
+        const int pictures = std::max(1, (int)c.rd32(self + 0xa5));
+        int factor = 1;
+        while (pictures / factor > 120)
+            ++factor;
+        double speed = 120.0 / factor;
+        if (pictures < 30)
+            speed = 120.0 * ((29 + pictures) / pictures);
+        const double elapsed = credits_time(opened, ticks) - 0x400;
+        credits_position = {c.rd32(self + 0xa9), (float)(elapsed * speed / 1024 - 220)};
+    }
+    c.r[1] = self;
+    call_guest(credits_update, {}, true);
+    credits_position.reset();
+    return ret_stdcall(c, 0, 0);
+}
+
+// 0x54fc30 moves 30 lines a second on the simulation clock, from two screens below.
+uint32_t roll_end_credits(Cpu& c)
+{
+    const uint32_t self = c.r[1], app = c.rd32(application);
+    const double elapsed = credits_time(c.rd32(self + 0x9e), c.rd32(app + 0x38));
+    credits_position = {c.rd32(self + 0xa2), (float)(elapsed * 30 / 1024 - 2.0 * c.rd32(app + 0x68))};
+    call_guest(end_credits_update, {}, true);
+    credits_position.reset();
+    return ret_stdcall(c, 0, 0);
+}
+
+// 0x4c0090 rounds the position, stores it and moves the view when it changed.
+uint32_t scroll_smoothly(Cpu& c)
+{
+    const uint32_t area = c.r[1], redraw = arg(c, 1);
+    if (!credits_position || credits_position->area != area)
+        return scroll_to;
+    if (c.rdf32(area + scroll_position) != credits_position->line)
+    {
+        c.wrf32(area + scroll_position, credits_position->line);
+        call_method(c, area, scroll_apply, {redraw});
+    }
+    return ret_stdcall(c, 0, 2);
+}
+
 void replace_method(Cpu& c, uint32_t slot, uint32_t original, const char* name, Native_function function)
 {
     if (c.rd32(slot) != original)
@@ -144,6 +228,9 @@ void menu_install(Cpu& c)
 {
     replace_method(c, main_menu_open_slot, main_menu_open, "Main menu: open", open_without_options<main_menu_open>);
     replace_method(c, pause_menu_open_slot, pause_menu_open, "Pause menu: open", open_without_options<pause_menu_open>);
+    replace_method(c, credits_update_slot, credits_update, "Credits: update", roll_credits);
+    replace_method(c, end_credits_update_slot, end_credits_update, "End credits: update", roll_end_credits);
+    replace_method(c, scroll_to_slot, scroll_to, "Scroll area: position", scroll_smoothly);
 }
 
 // Rasterise in the original 32 x 32 sprite space. The guest draws a bright
