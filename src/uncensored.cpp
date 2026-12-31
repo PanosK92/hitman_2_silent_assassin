@@ -156,11 +156,14 @@ bool uncensored_ready(const fs::path& folder)
     {
         {L"streams.wav", 109363483},
         {L"Scenes/C6-1/C6-1_Briefing.WHD", 13440}, {L"Scenes/C6-1/C6-1_Briefing.ZIP", 3278939},
+        {L"Scenes/C6-1/C6-1__LOAD.ZIP", 704157},
         {L"Scenes/C6-1/C6-1__MAIN.WAV", 2360080}, {L"Scenes/C6-1/C6-1__MAIN.WHD", 56434}, {L"Scenes/C6-1/C6-1__MAIN.ZIP", 13185655},
         {L"Scenes/C6-2/C6-2_Briefing.WHD", 10687}, {L"Scenes/C6-2/C6-2_Briefing.ZIP", 1492520},
+        {L"Scenes/C6-2/C6-2_CUT_CultLeader.ZIP", 907628}, {L"Scenes/C6-2/C6-2__LOAD.ZIP", 803007},
         {L"Scenes/C6-2/C6-2__MAIN.WHD", 48020}, {L"Scenes/C6-2/C6-2__MAIN.ZIP", 11731837},
         {L"Scenes/C6-3/C6-3_Briefing.WHD", 11458}, {L"Scenes/C6-3/C6-3_Briefing.ZIP", 2076975},
         {L"Scenes/C6-3/C6-3_CUT_UNFindsNuke.WHD", 12528}, {L"Scenes/C6-3/C6-3_CUT_UNFindsNuke.ZIP", 2297526},
+        {L"Scenes/C6-3/C6-3__LOAD.ZIP", 723728},
         {L"Scenes/C6-3/C6-3__MAIN.WHD", 51789}, {L"Scenes/C6-3/C6-3__MAIN.ZIP", 13321108},
     };
     return std::all_of(std::begin(expected), std::end(expected), [&](const auto& file)

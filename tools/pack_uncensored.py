@@ -6,11 +6,14 @@ import sys
 FILES = [
     "streams.wav",
     "Scenes/C6-1/C6-1_Briefing.WHD", "Scenes/C6-1/C6-1_Briefing.ZIP",
+    "Scenes/C6-1/C6-1__LOAD.ZIP",
     "Scenes/C6-1/C6-1__MAIN.WAV", "Scenes/C6-1/C6-1__MAIN.WHD", "Scenes/C6-1/C6-1__MAIN.ZIP",
     "Scenes/C6-2/C6-2_Briefing.WHD", "Scenes/C6-2/C6-2_Briefing.ZIP",
+    "Scenes/C6-2/C6-2_CUT_CultLeader.ZIP", "Scenes/C6-2/C6-2__LOAD.ZIP",
     "Scenes/C6-2/C6-2__MAIN.WHD", "Scenes/C6-2/C6-2__MAIN.ZIP",
     "Scenes/C6-3/C6-3_Briefing.WHD", "Scenes/C6-3/C6-3_Briefing.ZIP",
     "Scenes/C6-3/C6-3_CUT_UNFindsNuke.WHD", "Scenes/C6-3/C6-3_CUT_UNFindsNuke.ZIP",
+    "Scenes/C6-3/C6-3__LOAD.ZIP",
     "Scenes/C6-3/C6-3__MAIN.WHD", "Scenes/C6-3/C6-3__MAIN.ZIP",
 ]
 

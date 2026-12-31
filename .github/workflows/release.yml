@@ -64,7 +64,7 @@ jobs:
           } catch {
             throw 'Could not download private inputs. Check BUILD_INPUTS_URL and sharing permissions.'
           }
-          if ((Get-FileHash .local/inputs.zip).Hash -ne '3976d22ccf1c997205a183dd6cef8e06acf6f8e46556ab7242380c5c05359baa') {
+          if ((Get-FileHash .local/inputs.zip).Hash -ne '4335dabb98eee9208f6bf133047561148a64ce567741a7fb730b6ac470463570') {
             throw 'Unexpected private archive. Verify the supported Steam build and patched SDL3.'
           }
           python -m zipfile -e .local/inputs.zip .

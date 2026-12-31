@@ -116,11 +116,14 @@ if(EXISTS "${hm2_uncensored}/streams.wav")
         DEPENDS tools/pack_uncensored.py
                 "${hm2_uncensored}/streams.wav"
                 "${hm2_uncensored}/Scenes/C6-1/C6-1_Briefing.WHD" "${hm2_uncensored}/Scenes/C6-1/C6-1_Briefing.ZIP"
+                "${hm2_uncensored}/Scenes/C6-1/C6-1__LOAD.ZIP"
                 "${hm2_uncensored}/Scenes/C6-1/C6-1__MAIN.WAV" "${hm2_uncensored}/Scenes/C6-1/C6-1__MAIN.WHD" "${hm2_uncensored}/Scenes/C6-1/C6-1__MAIN.ZIP"
                 "${hm2_uncensored}/Scenes/C6-2/C6-2_Briefing.WHD" "${hm2_uncensored}/Scenes/C6-2/C6-2_Briefing.ZIP"
+                "${hm2_uncensored}/Scenes/C6-2/C6-2_CUT_CultLeader.ZIP" "${hm2_uncensored}/Scenes/C6-2/C6-2__LOAD.ZIP"
                 "${hm2_uncensored}/Scenes/C6-2/C6-2__MAIN.WHD" "${hm2_uncensored}/Scenes/C6-2/C6-2__MAIN.ZIP"
                 "${hm2_uncensored}/Scenes/C6-3/C6-3_Briefing.WHD" "${hm2_uncensored}/Scenes/C6-3/C6-3_Briefing.ZIP"
                 "${hm2_uncensored}/Scenes/C6-3/C6-3_CUT_UNFindsNuke.WHD" "${hm2_uncensored}/Scenes/C6-3/C6-3_CUT_UNFindsNuke.ZIP"
+                "${hm2_uncensored}/Scenes/C6-3/C6-3__LOAD.ZIP"
                 "${hm2_uncensored}/Scenes/C6-3/C6-3__MAIN.WHD" "${hm2_uncensored}/Scenes/C6-3/C6-3__MAIN.ZIP"
         VERBATIM)
     target_sources(hitman_2_silent_assassin PRIVATE "${hm2_uncensored_rc}")
