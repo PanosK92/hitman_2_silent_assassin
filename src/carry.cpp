@@ -1,11 +1,12 @@
 #include "imports.h"
+#include "camera.h"
 #include <bit>
 #include <algorithm>
 #include <cmath>
 #include "pose_math.h"
 
 // Keep the game's Drag Body action, messages, ragdoll lifetime and release checks. Only change
-// how 47 moves and where the existing particle solver holds the other actor.
+// how 47 moves, holds the other actor and lets go on a deliberate drop.
 namespace
 {
 constexpr uint32_t select_group = 0x528290, find_animation = 0x46fd90, update_actor = 0x508140, release_actor = 0x50a820;
@@ -41,13 +42,10 @@ struct Anchor
 // front, hips behind. Leave the head, arms and legs free to hang and react to collisions.
 constexpr Anchor torso[] = {{2, 26, 22, 11}, {3, 26, 22, -25}, {5, -20, 16, 6}, {6, -20, 16, -20}};
 
-// The game normally drops the body as soon as Run is pressed. Other callers include
-// the Drop Body action, death and scene cleanup, which must still reach the game.
-uint32_t drag(Cpu& c)
+uint32_t body_particles(Cpu& c, uint32_t rig)
 {
-    if (c.rd32(c.r[4]) == 0x51e9b9 && !arg(c, 0) && (c.rd32(c.r[1] + 0x440) & 0x800))
-        return ret_stdcall(c, 0, 1);
-    return 0x5189a0;
+    const uint32_t solver = rig ? c.rd32(rig + 0x17f) : 0;
+    return solver && c.rd32(solver + 0x28) == 16 ? c.rd32(solver + 0xf) : 0;
 }
 
 using namespace DirectX;
@@ -65,10 +63,7 @@ XMMATRIX frame(const XMVECTOR (&p)[4])
 
 void attach(Cpu& c, uint32_t skeleton, uint32_t player, XMVECTOR shoulder)
 {
-    const uint32_t rig = c.rd32(skeleton + 0x264), solver = c.rd32(rig + 0x17f);
-    if (!solver || c.rd32(solver + 0x28) != 16)
-        return;
-    const uint32_t particles = c.rd32(solver + 0xf);
+    const uint32_t rig = c.rd32(skeleton + 0x264), particles = body_particles(c, rig);
     if (!particles)
         return;
     const uint32_t point = c.r[4] -= 12;
@@ -326,6 +321,56 @@ uint32_t release(Cpu& c)
     }
     c.r[1] = actor;
     return release_actor;
+}
+
+void toss(Cpu& c, uint32_t player, uint32_t actor)
+{
+    const uint32_t skeleton = c.rd32(actor + 0x6c);
+    const uint32_t particles = skeleton ? body_particles(c, c.rd32(skeleton + 0x264)) : 0;
+    if (!particles)
+        return;
+
+    // Aim a step ahead of 47. The torso starts off to the side on his left shoulder.
+    const float angle = camera_orbit_offset(player);
+    const uint32_t point = c.r[4] -= 12;
+    store_vector(c, point, XMVectorSet(-std::sin(angle), 0, -std::cos(angle), 0) * 95.0f);
+    c.r[1] = player;
+    call_guest(to_world, {point}, true);
+    const XMVECTOR target = vector_at(c, point);
+    c.r[4] += 12;
+    XMVECTOR centre = XMVectorZero();
+    for (const Anchor& a : torso)
+        centre += vector_at(c, particles + 0x34 * a.particle + 0xc) * 0.25f;
+
+    // Move (0x4e1bc0) stores velocity in cm per 20 ms. Keep the limbs'
+    // relative motion and let the solver handle the landing and any obstacles.
+    const XMVECTOR direction = XMVector3Normalize(XMVectorSetY(target - centre, 0));
+    const XMVECTOR kick = XMVectorSetY(direction * 6.8f, 1.2f);
+    for (uint32_t i = 0; i < 16; ++i)
+    {
+        const uint32_t velocity = particles + 0x34 * i + 0x24;
+        store_vector(c, velocity, vector_at(c, velocity) + kick);
+    }
+}
+
+uint32_t drag(Cpu& c)
+{
+    constexpr uint32_t original = 0x5189a0;
+    const uint32_t player = c.r[1], caller = c.rd32(c.r[4]);
+    if (arg(c, 0) || !(c.rd32(player + 0x440) & 0x800))
+        return original;
+    if (caller == 0x51e9b9) // Run normally forces a drop.
+        return ret_stdcall(c, 0, 1);
+
+    // Only Drop Body targets a landing. Death, cleanup and broken pins keep
+    // their normal release. Let MSG_DRAGEND unpin and wake the solver first.
+    if (caller != 0x513f69 || player != carrier || !passenger)
+        return original;
+    const uint32_t actor = passenger;
+    const uint32_t result = call_guest(original, {0}, true);
+    if (!passenger && !c.rd32(actor + carrier_ref))
+        toss(c, player, actor);
+    return ret_stdcall(c, result, 1);
 }
 }
 

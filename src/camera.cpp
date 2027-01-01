@@ -912,6 +912,11 @@ Camera_view camera_view()
     return current_view;
 }
 
+float camera_orbit_offset(uint32_t player)
+{
+    return orbit.player == player ? orbit.offset : 0;
+}
+
 bool camera_flight_protected()
 {
     return flight.player != 0;

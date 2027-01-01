@@ -8,6 +8,8 @@ uint32_t camera_basis_page(Cpu& c, uint32_t pc);
 uint32_t camera_node_page(Cpu& c, uint32_t pc);
 // Active flight or the descent immediately after switching it off.
 bool camera_flight_protected();
+// Horizontal angle from the player's facing to the camera aim, in radians.
+float camera_orbit_offset(uint32_t player);
 // The same for the views RenderD3D.dll draws, once that is in memory.
 void camera_watch_views(Cpu& c);
 
