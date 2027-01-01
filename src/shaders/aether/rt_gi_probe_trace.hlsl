@@ -46,22 +46,12 @@ float4 rt_gi_trace_single_ray(
     RayDesc ray;
     ray.Origin    = ray_origin;
     ray.Direction = dir;
-    ray.TMin      = 0.01f;
+    ray.TMin      = 0.001f;
     ray.TMax      = rt_gi_max_trace_dist;
 
-    // A thin panel can catch a probe behind its own surface. Keep the one
-    // retry in the same loop so it shares the large material evaluation.
-    RaySurface hit;
-    [loop]
-    for (uint attempt = 0u; attempt < 2u; ++attempt)
-    {
-        hit = ray_surface_trace(ray, cone);
-        if (attempt != 0u || !hit.hit || hit.front_face || hit.hit_distance >= 0.20f)
-            break;
-        ray.Origin = hit.position + dir * 0.02f;
-        ray.TMin   = 0.005f;
-        ray.TMax   = max(rt_gi_max_trace_dist - hit.hit_distance, 1.0f);
-    }
+    // A neighbouring wall can face either way. Skipping a close back face
+    // lets the probe see the sky through the inside of a corner.
+    RaySurface hit = ray_surface_trace(ray, cone);
 
     float3 radiance = 0.0f;
     float  hit_dist = rt_gi_max_hit_dist;
@@ -72,7 +62,7 @@ float4 rt_gi_trace_single_ray(
     // Part of the view the hit triangle covers. The probe can average a panel or a tube, but it meets
     // a bulb once in hundreds of rays, and each hit would glow as a blotch at night.
     if (emitter_hit)
-        lamp_size = hit.triangle_area * abs(dot(hit.geometric_normal, dir)) / (PI * max(hit.hit_distance * hit.hit_distance, 1e-4f));
+        lamp_size = hit.triangle_area * abs(dot(hit.normal, dir)) / (PI * max(hit.hit_distance * hit.hit_distance, 1e-4f));
     coverage = float2(!hit.hit, emitter_hit);
     if (!hit.hit)
     {
@@ -191,7 +181,7 @@ float4 rt_gi_trace_single_ray(
                 else
                 {
                     radiance_cache_ride(radiance_cache_hit_rides(hit_rides, far_end.position, far_end.hit_distance));
-                    incoming = shade_secondary(far_end, bounce_direct_luma);
+                    incoming = shade_secondary(far_end, ray_seed_px.yx + 1, bounce_direct_luma);
                     radiance_cache_ride(hit_rides);
                 }
                 radiance_cache_update(hit.position, hit.normal, 0.0f, incoming, far_end.hit ? 0.0f : 1.0f,
@@ -586,7 +576,8 @@ void main_cs(uint3 group_id : SV_GroupID, uint3 local_id : SV_GroupThreadID)
     uint phase8     = (frame_number + tile_phase + cell_phase) & 7u;
 
     float3 to_cam      = normalize(get_camera_position() - probe.position);
-    float  origin_bias = max(0.015f, max(cam_dist * 0.004f, 0.0f * 1.5f));
+    // Keep the origin on this side of thin walls even on distant probes.
+    float  origin_bias = clamp(cam_dist * 0.0004f, 0.002f, 0.01f);
     float3 ray_origin  = probe.position + probe.normal * origin_bias + to_cam * (origin_bias * 0.5f);
     // Each ray samples one path. The probe integrates directions separately,
     // so the material footprint follows a camera pixel along that path.

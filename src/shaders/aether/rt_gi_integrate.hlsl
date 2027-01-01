@@ -15,7 +15,7 @@ Commercial use requires written permission and negotiated payment terms.
 
 // tex     = rt_gi_probe_irradiance
 // tex2    = sky_sh
-// tex_uav = rt_gi_raw (rgb = indirect diffuse irradiance E/PI, a = probe confidence)
+// tex_uav = rt_gi_raw (rgb = diffuse bounce and direct room lamps, a = probe confidence)
 // tex_uav2 = sky visibility for the environment reflection
 
 [numthreads(THREAD_GROUP_COUNT_X, THREAD_GROUP_COUNT_Y, 1)]
@@ -428,6 +428,16 @@ void main_cs(uint3 thread_id : SV_DispatchThreadID)
         irradiance *= ao_factor;
     }
 
+    // One area sample per lamp before history and the edge-aware filter.
+    // Interleave a 4x4 set of strata so even a fresh pixel has useful neighbours.
+    // Glacier lights models separately in light_world.
+    if (lamp_count && !marked_model(geometry[thread_id.xy].y))
+    {
+        uint2 p = thread_id.xy;
+        uint2 cell = uint2(p.x + 2u * p.y, p.y + 2u * p.x) & 3u;
+        float2 xi = (float2(cell) + bn_px) * 0.25f + rt_gi_r2(frame_number);
+        irradiance += lamp_light(pos, guide_n, xi);
+    }
     tex_uav[thread_id.xy]  = validate_output(float4(max(irradiance, 0.0f), confidence));
 
 }

@@ -11,7 +11,7 @@ Commercial use requires written permission and negotiated payment terms.
 #include "rt_gi_common.hlsl"
 //=============================
 
-// tex                 = rt_gi_raw (current frame integrated indirect irradiance)
+// tex                 = rt_gi_raw (current frame diffuse bounce and direct room lamps)
 // tex2                = rt_gi_history_prev (previous frame temporally accumulated irradiance, a = sample count)
 // tex3                = gbuffer_depth_previous
 // tex_normal_previous = gbuffer_normal_previous (t87)
@@ -57,6 +57,9 @@ void main_cs(uint3 thread_id : SV_DispatchThreadID)
     float  cam_dist      = length(pos - get_camera_position());
     uint2  normal_packed = uint2(packed_normal(geometry[thread_id.xy].y), 0);
     bool   leaf          = rt_gi_leaf(normal_packed);
+    // The world carries direct room lighting in this buffer. Models only
+    // carry indirect light, even when their depth and normal match a wall.
+    bool   model         = marked_model(geometry[thread_id.xy].y);
     float3 guide_n       = rt_gi_guide(normal_packed);
     float3 view_dir      = normalize(get_camera_position() - pos);
     float n_dot_v = saturate(dot(guide_n, view_dir));
@@ -87,7 +90,7 @@ void main_cs(uint3 thread_id : SV_DispatchThreadID)
             continue;
 
         uint2  npack = uint2(packed_normal(geometry[uint2(np)].y), 0);
-        if (leaf != rt_gi_leaf(npack))
+        if (model != marked_model(geometry[np].y) || leaf != rt_gi_leaf(npack))
             continue;
         float3 nn = rt_gi_guide(npack);
         float ndot = dot(guide_n, nn);
@@ -158,7 +161,7 @@ void main_cs(uint3 thread_id : SV_DispatchThreadID)
             float rel_err    = abs(expected_z - pz) / max(expected_z, 0.1f);
             uint2  prev_npack = uint2(packed_normal(old_geometry[thread_id.xy].y), 1);
             float3 prev_n     = rt_gi_guide(prev_npack);
-            if (!rt_gi_leaf(prev_npack) && rel_err <= 0.08f && dot(guide_n, prev_n) >= 0.80f)
+            if (model == marked_model(old_geometry[thread_id.xy].y) && !rt_gi_leaf(prev_npack) && rel_err <= 0.08f && dot(guide_n, prev_n) >= 0.80f)
             {
                 hist_color = hs.rgb;
                 hist_age   = hs.a;
@@ -199,7 +202,7 @@ void main_cs(uint3 thread_id : SV_DispatchThreadID)
                     continue;
 
                 uint2  prev_npack = uint2(packed_normal(old_geometry[uint2(tap_px)].y), 1);
-                if (leaf != rt_gi_leaf(prev_npack))
+                if (model != marked_model(old_geometry[tap_px].y) || leaf != rt_gi_leaf(prev_npack))
                     continue;
                 float3 prev_n = rt_gi_guide(prev_npack);
                 float ndot_prev = dot(guide_n, prev_n);
@@ -242,7 +245,7 @@ void main_cs(uint3 thread_id : SV_DispatchThreadID)
                     if (rel_err > grazing_tol)
                         continue;
                     uint2  prev_npack = uint2(packed_normal(old_geometry[uint2(tap_px)].y), 1);
-                    if (leaf != rt_gi_leaf(prev_npack))
+                    if (model != marked_model(old_geometry[tap_px].y) || leaf != rt_gi_leaf(prev_npack))
                         continue;
                     float3 prev_n = rt_gi_guide(prev_npack);
                     float ndot_prev = dot(guide_n, prev_n);
@@ -353,7 +356,7 @@ void main_cs(uint3 thread_id : SV_DispatchThreadID)
             if (nd <= 0.0f)
                 continue;
             uint2  npack = uint2(packed_normal(geometry[uint2(np)].y), 0);
-            if (leaf != rt_gi_leaf(npack))
+            if (model != marked_model(geometry[np].y) || leaf != rt_gi_leaf(npack))
                 continue;
             float3 nn = rt_gi_guide(npack);
             float ndot = dot(guide_n, nn);

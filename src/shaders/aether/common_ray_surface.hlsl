@@ -2,9 +2,9 @@
 #include "rt_visibility.hlsl"
 struct RaySurface
 {
-    bool hit, front_face;
+    bool hit;
     float hit_distance, triangle_area, metallic, roughness;
-    float3 position, normal, geometric_normal, albedo, emission;
+    float3 position, normal, albedo, emission;
 };
 
 RaySurface ray_surface_trace(RayDesc ray, float2 cone)
@@ -20,9 +20,8 @@ RaySurface ray_surface_trace(RayDesc ray, float2 cone)
     h.hit_distance = q.CommittedRayT();
     h.triangle_area = length(area) * 0.5f;
     h.position = ray.Origin + ray.Direction * h.hit_distance;
-    h.geometric_normal = rotate(normalize(area), false);
-    h.front_face = dot(h.geometric_normal, ray.Direction) < 0;
-    h.normal = h.front_face ? h.geometric_normal : -h.geometric_normal;
+    float3 normal = rotate(normalize(area), false);
+    h.normal = dot(normal, ray.Direction) < 0 ? normal : -normal;
     h.roughness = max(0.05f, (tri.properties & 255) / 255.0f);
     h.metallic = (tri.properties >> 24) / 255.0f;
     // The submitted material's mean colour also works outside the camera.
@@ -55,7 +54,7 @@ float3 ray_direct_light_diffuse(float3 pos, float3 normal, float2 px, uint count
     sunlight = radiance_cache_sun_diffuse(normal);
     if (any(sunlight > 0) && rt_trace_occluder(pos + normal * 0.015f, -sun.xyz, 0.005f, 150) >= 0)
         sunlight = 0;
-    return count > 1 ? sunlight + lamp_light(pos, normal, true) : sunlight;
+    return count > 1 ? sunlight + lamp_light(pos, normal, noise_blue2(px, false) + rt_gi_r2(frame_number), true) : sunlight;
 }
 float3 ray_direct_light_diffuse(float3 pos, float3 normal, float2 px, uint count)
 {
@@ -66,12 +65,12 @@ float ray_trace_sky_visibility(float3 pos, float3 normal, float3 dir)
 {
     return rt_trace_occluder(pos + normal * 0.015f, dir, 0.005f, 40) < 0 ? 1 : 0;
 }
-float3 shade_secondary(RaySurface h, out float direct_luma)
+float3 shade_secondary(RaySurface h, float2 px, out float direct_luma)
 {
     float confidence;
     float3 bounced = radiance_cache_lookup_bounced_smooth(h.position, h.normal, confidence);
     float3 diffuse = h.albedo * (1.0f - h.metallic);
-    float3 direct = diffuse * ray_direct_light_diffuse(h.position, h.normal, 0, 1 + lamp_count);
+    float3 direct = diffuse * ray_direct_light_diffuse(h.position, h.normal, px, 1 + lamp_count);
     direct_luma = luminance(direct);
     // A cold cache cell in a closed room has no view of the sky.
     if (confidence < 1.0f)

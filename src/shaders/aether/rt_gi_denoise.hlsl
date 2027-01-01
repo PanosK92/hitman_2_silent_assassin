@@ -8,7 +8,6 @@ Commercial use requires written permission and negotiated payment terms.
 #define RESOURCES_RT_GI
 //= INCLUDES ==================
 #include "common.hlsl"
-#include "rt_visibility.hlsl"
 #include "rt_gi_common.hlsl"
 //=============================
 
@@ -60,7 +59,7 @@ void main_cs(uint3 thread_id : SV_DispatchThreadID, uint3 local_id : SV_GroupThr
             float2 uv  = (float2(p) + 0.5f) / resolution;
             uint2 bits = uint2(packed_normal(geometry[uint2(p)].y), 0);
             gs_guides[y][x].irradiance = tex[uint2(p)];
-            gs_guides[y][x].surface    = rt_gi_leaf(bits) ? 2u : 1u;
+            gs_guides[y][x].surface    = marked_model(geometry[p].y) ? 3u : rt_gi_leaf(bits) ? 2u : 1u;
             gs_guides[y][x].position   = get_position(depth, render_uv_to_screen_uv(uv));
             gs_guides[y][x].normal     = rt_gi_guide(bits);
         }
@@ -147,10 +146,6 @@ void main_cs(uint3 thread_id : SV_DispatchThreadID, uint3 local_id : SV_GroupThr
         w_sum += w;
     }
 
-    // Direct lamps are evaluated once at receiver resolution, outside history.
-    // These are the rooms' lamps. The engine picks a character's own, which light_world.hlsl adds.
     float3 irradiance = max(sum / w_sum, 0.0f);
-    if (pass_phase == 4 && lamp_count && !marked_model(geometry[thread_id.xy].y))
-        irradiance += lamp_light(pos, guide_n);
     tex_uav[thread_id.xy] = validate_output(float4(irradiance, center_age));
 }
