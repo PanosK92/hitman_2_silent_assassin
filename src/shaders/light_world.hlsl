@@ -91,6 +91,18 @@ uint lamps_of(Surface surface, float3 painted, float3 position, float3 normal, o
     return count;
 }
 
+// Beyond the last lamp both painted light and probe irradiance can fall
+// to zero. Keep up to a quarter of the local ambient light there. Compare
+// against what this material would scatter so dark paint stays dark.
+float3 room_fill(float3 energy, float3 diffuse, float3 normal, float ao)
+{
+    const float3 weights = float3(0.2126, 0.7152, 0.0722);
+    const float ambient = min(sun.y, 0.25) * from_side(normal, up.xyz) * ao;
+    const float expected = dot(diffuse, weights) * ambient;
+    const float missing = 1 - smoothstep(0, max(expected, 1e-5), dot(energy, weights));
+    return diffuse * (0.25 * ambient * missing);
+}
+
 // A physical material under the game's light. The game gives light in display values; here each light is linear, and they add up
 // as light does.
 float3 light_material(Material material, Surface surface, float3 painted, float3 position, float3 normal, float3 own, float open, float shadow, float3 bounce)
@@ -264,6 +276,8 @@ float4 main(float2 uv : TEXCOORD0, float4 position : SV_Position) : SV_Target0
         material.roughness = clamp(shine.r, 0.05, 1);
         material.metallic = shine.g;
         float3 energy = light_material(material, surface, light.Load(pixel).rgb, view_position, normal, receiver, (path_traced ? 1 : ambient) * ao, shadow, bounce);
+        if (surface.use.w == 0)
+            energy += room_fill(energy, material.albedo * (1 - material.metallic), normal, ao);
         if (through > 0)
         {
             // Thin shoots scatter sunlight forward. Gate on green tissue so
@@ -288,7 +302,15 @@ float4 main(float2 uv : TEXCOORD0, float4 position : SV_Position) : SV_Target0
         const uint lamps = lamps_of(surface, light.Load(pixel).rgb, view_position, normal, to_lamp, lamp);
         for (uint k = 0; k < lamps; ++k)
             lamp_light += lamp[k] * saturate(dot(normal, to_lamp[k]));
-        colour = texel.rgb * pow(direct_sun + lamp_light + bounce * ao, 1 / 2.2);
+        float3 irradiance = direct_sun + lamp_light + bounce * ao;
+        if (surface.use.w == 0)
+            irradiance += room_fill(irradiance, 1, normal, ao);
+        colour = texel.rgb * pow(irradiance, 1 / 2.2);
+    }
+    else if (surface.use.w == 0)
+    {
+        const float3 energy = linear_of(colour);
+        colour = pow(energy + room_fill(energy, linear_of(texel.rgb), normal, ao), 1 / 2.2);
     }
     if (surface.use.w == 1)
     {
